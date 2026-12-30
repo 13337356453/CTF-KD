@@ -12,7 +12,7 @@ import sys
 
 from stackkb import auth, store
 from stackkb.db import connect, initialize, transaction
-from .common import SAMPLE_TEXT
+from .common import EXAMPLES
 
 
 def run(size):
@@ -34,11 +34,11 @@ def run(size):
                                    body="记录 %d\n%s\n核对行号并保存记录\n%s\n处理本地记录结束。" %
                                         (n, " ".join(key[i:i+8] for i in range(0, 64, 8)), key[::-1]),
                                    source="offline test %s" % n, evidence="核对输入行号 %d 及输出编号 %s。" % (n, key[:10]))
-                        result = store.write(db, user, rec)
+                        result = store.write(db, dict(actor, scope="submit"), rec)
                         if result["status"] != "live":
                             raise AssertionError(result)
             with transaction(db):
-                store.import_batch(db, user, {"text": SAMPLE_TEXT, "preview": False})
+                store.import_batch(db, user, {"items": EXAMPLES})
             elapsed = perf_counter() - t
             count = store.stats(db, user)["total"]
             if count != size + 6:

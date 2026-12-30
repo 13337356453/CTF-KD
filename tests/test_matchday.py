@@ -7,7 +7,7 @@ import shlex
 import tempfile
 from urllib.parse import urlencode
 
-from .common import HttpCase, note, SAMPLE_TEXT, ROOT
+from .common import HttpCase, note, EXAMPLES, ROOT
 
 
 class Matchday(HttpCase):
@@ -49,7 +49,7 @@ client.pair(sys.argv[2], sys.argv[3])
             out = self.run_cli(str(client), "search", "缺失资料", env=env)
             self.assertIn("无匹配", out)
             out = self.run_cli(str(client), "add", "-", stdin=json.dumps(note()), env=env)
-            self.assertIn("已发布", out)
+            self.assertIn("已入库", out)
             self.assertIn("不可见字符", self.run_cli(str(client), "search", "首列", env=env))
             self.assertIn("已有配置", self.run_cli(str(client), "pair", url, ticket, code=1))
             self.call("keys/%d" % key["id"], {}, "DELETE")
@@ -77,22 +77,23 @@ client.pair(sys.argv[2], sys.argv[3])
 
     def test_long_question_does_not_force_irrelevant_detail(self):
         reader = self.key()["token"]
+        writer = self.key("submit")["token"]
 
         def find(q):
             return self.call("search?"+urlencode(dict(q=q)), token=reader)["items"]
 
         self.call("items", note(title="本地模拟计分板", summary="按事件版本重建页面。",
-                                body="先在本地模拟事件。再读取十六进制格式的二次归档并比对时间。"))
-        self.call("items", note(title="表示层的数值转换", body="输出使用十六进制数字，保留全部前导零方便后续对照并校验。"))
+                                body="先在本地模拟事件。再读取十六进制格式的二次归档并比对时间。"),token=writer)
+        self.call("items", note(title="表示层的数值转换", body="输出使用十六进制数字，保留全部前导零方便后续对照并校验。"),token=writer)
         for q in ("对象池 弱引用 最短路径 路径计数 模 1000000007", "二次漂移 四进制 导频 帧同步 相位"):
             self.assertEqual(find(q), [])
         self.assertTrue(find("模"))
         result = self.call("items", note(title="带抖动的导频与载频",
-                    body="遇到二次漂移时，先检查每帧的四进制符号，再从导频提取本帧对应的载频。"))
+                    body="遇到二次漂移时，先检查每帧的四进制符号，再从导频提取本帧对应的载频。"),token=writer)
         for q in ("二次漂移 四进制 导频 帧同步 相位", "pilot drift carrier", "载频", "导频与载频"):
             self.assertEqual(find(q)[0]["id"], result["id"])
         self.assertEqual([row["id"] for row in find("四进制 导频 漂移")], [result["id"]])
-        self.call("import",dict(text=SAMPLE_TEXT, preview=False))
+        self.call("import",dict(items=EXAMPLES))
         traceback = 'Traceback (most recent call last):\n  File "quiz.py", line 17\n' \
                     'JSONDecodeError: Expecting value: line 1 column 1 (char 0)'
         self.assertIn("JSONDecodeError", find(traceback)[0]["title"])
@@ -111,14 +112,18 @@ client.pair(sys.argv[2], sys.argv[3])
                            ["", "通过日志与读数交叉检查同一批数据，多个类别时选择通用方向。",
                             "网页指定的分类不能被队友提供的标签反向覆盖，保存后重新打开核对。",
                             "客户明确选择一个具体方向时不因测试元数据额外增加的标签发生改变。"][i]))
-            response = self.call("items", r, **({"token": key} if via_api else {}))
-            self.assertEqual(response["status"], "live", response)
-            self.assertEqual(self.call("items/%d" % response["id"])["category"], want)
+            if via_api:
+                response = self.call("items", r, token=key)
+                self.assertEqual(response["status"], "live", response)
+                self.assertEqual(self.call("items/%d" % response["id"])["category"], want)
+            else:
+                self.assertEqual(self.call("import",dict(items=[r]))["counts"]["live"],1)
+                self.assertEqual(self.call("search")["items"][0]["category"],want)
         for leak in ("内容sk-" + "a"*31, "密钥kd_" + "X"*43, "测试CTF{DEMO00000000}", "令牌pair_" + "t"*32):
             data = self.call("items", note(source=leak), token=key, expect=422)
             self.assertNotIn(leak, str(data))
 
-    def test_handoff_conflict_review_visibility_and_export(self):
+    def test_handoff_immutable_export_delete_and_reimport(self):
         _, user_a = self.member("训练手")
         _, user_b = self.member("检索手")
         submit = self.key("submit", cookie=user_a)["token"]
@@ -133,22 +138,17 @@ client.pair(sys.argv[2], sys.argv[3])
         hits = self.call("search?q=SLEB128", token=read)["items"]
         self.assertNotIn("body", hits[0])
         self.assertEqual(self.call(path, token=read)["body"], record["body"])
-        self.call(path+"/star", {"starred":True}, cookie=user_b)
         self.call(path, dict(record, version=1), "PUT", token=submit, expect=403)
-        self.call(path, dict(record, version=1), "PUT", cookie=user_b, expect=403)
-        rev = dict(record, body="待确认：另一个分支基准适用于新样本。跟踪 PilotCandidate 后再复核。", version=1)
-        self.assertEqual(self.call(path, rev, "PUT", cookie=user_a)["status"], "pending")
-        self.assertEqual(self.call("search?q=PilotCandidate",token=read)["total"],0)
-        self.assertEqual(self.call(path, token=read)["body"], record["body"])
-        self.call(path+"/review", dict(action="approve",version=1), expect=409)
-        self.call(path+"/review", dict(action="reject",version=2))
-        self.assertEqual(self.call(path,cookie=user_a)["version"], 3)
-        saved = self.call("export?starred=1&format=jsonl",cookie=user_b)
+        self.call(path, dict(record, version=1), "PUT", cookie=user_b, expect=404)
+        self.call(path, dict(record, version=1), "PUT", cookie=user_a, expect=404)
+        self.call(path, dict(version=1), "DELETE", cookie=user_b, expect=403)
+        saved = self.call("export?format=jsonl",cookie=user_b)
         self.assertEqual(json.loads(saved),record)
-        self.call(path, dict(version=3), "DELETE", cookie=user_a)
+        self.call(path, dict(version=1), "DELETE", cookie=user_a)
         self.call(path, token=read, expect=404)
-        self.assertEqual(self.call("stats",cookie=user_b)["starred"],0)
-        self.assertEqual(self.call("import",dict(text=saved.decode(),preview=False))["counts"]["live"],1)
+        self.assertEqual(self.call("search?q=SLEB128",token=read)["total"],0)
+        self.assertEqual(self.call("import",dict(items=[json.loads(saved)]))["counts"]["live"],1)
+        self.assertEqual(self.call("search?q=SLEB128",token=read)["total"],1)
 
     def test_many_readers_and_batch_visibility(self):
         token = self.key()["token"]
@@ -156,15 +156,13 @@ client.pair(sys.argv[2], sys.argv[3])
             result = self.call("search?q=Python",token=token)
             self.assertLessEqual(len(result["items"]),3)
             return result["total"]
-        def write(preview):
-            return self.call("import",dict(text=SAMPLE_TEXT,preview=preview))["counts"]
+        def write():
+            return self.call("import",dict(items=EXAMPLES))["counts"]
         with ThreadPoolExecutor(max_workers=8) as pool:
             readers = [pool.submit(read, i) for i in range(6)]
-            preview = pool.submit(write,True)
-            commit = pool.submit(write,False)
+            commits = [pool.submit(write) for _ in range(2)]
             readers.extend(pool.submit(read, i) for i in range(24))
-            self.assertEqual(commit.result()["live"],6)
-            self.assertEqual(sum(preview.result().values()),6)
+            self.assertEqual(sorted(c.result()["live"] for c in commits),[0,6])
             counts = set(item.result() for item in readers)
         self.assertTrue(counts.issubset({0,read(0)}))
         self.assertEqual(self.call("stats")["total"], 6)

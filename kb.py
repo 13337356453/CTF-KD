@@ -145,6 +145,18 @@ def read_input(filename):
     return raw.decode("utf-8-sig").strip()
 
 
+def summary_input(text):
+    # Some local models wrap an otherwise valid JSON object in Markdown.
+    match = re.fullmatch(r"\x60{3}(?:json)?[ \t]*\r?\n(.*?)\r?\n\x60{3}", text, re.I | re.S)
+    try:
+        obj = json.loads(match[1] if match else text)
+    except (ValueError, RecursionError):
+        raise ClientError('note.json 需要 UTF-8 JSON，例如 {"title":"现象","body":"复用步骤"}。')
+    if not isinstance(obj, dict):
+        raise ClientError("一次只提交一条 JSON 对象，必填 title 和 body。")
+    return obj
+
+
 def show_results(result):
     if not result["items"]:
         print("无匹配。换用 1–3 个关键词或原始报错。")
@@ -190,12 +202,10 @@ def main(argv=None):
         if result["next"] is not None:
             print("下一段：show %d %d" % (args.id, result["next"]))
     elif args.action == "add":
-        data = json.loads(read_input(args.file))
+        data = summary_input(read_input(args.file))
         result = request(url, "/api/items", token, data)
-        status = {"duplicate": "重复，已跳过", "live": "已发布", "pending": "待审核"}
-        print(status[result["status"]] + (" #%d" % result["id"] if result.get("id") else ""))
-        for reason in result.get("reasons", []):
-            print("- " + reason)
+        status = {"duplicate": "重复，已跳过", "live": "已入库"}
+        print(status[result["status"]] + " #%d" % result["id"])
 
 
 if __name__ == "__main__":

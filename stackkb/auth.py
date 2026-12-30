@@ -1,8 +1,11 @@
 """Password, session, personal access token and single-use pairing primitives."""
 import hashlib
 import hmac
+import os
 import re
 import secrets
+import stat
+import tempfile
 
 from .db import Problem, now
 
@@ -41,11 +44,65 @@ def revoke_user(db, uid):
     db.execute("DELETE FROM keys WHERE user_id=?", (uid,))
 
 
-def make_admin(db, reset):
-    user = db.execute("SELECT id FROM users WHERE name='admin'").fetchone()
-    if user and not reset:
-        return None
-    password = secrets.token_urlsafe(18)
+def validate_password(value):
+    if (not isinstance(value, str) or len(value.strip()) < 12 or len(value) > 256
+            or len(set(value)) < 6 or not value.isprintable()):
+        raise ValueError("管理员密码应为 12–256 个可打印字符，至少含 6 种不同字符。")
+
+
+def managed_secret(path, saved=None, old=None):
+    """Recognize a generated password by checking it against this account.
+    Never follow links or treat an arbitrary existing pass.txt as our own.
+    """
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 26
+            or getattr(info, "st_file_attributes", 0) & 0x400):
+        return False
+    with path.open("rb") as stream:
+        raw = stream.read(27)
+    if not re.fullmatch(rb"[A-Za-z0-9_-]{24}\r?\n?", raw):
+        return False
+    value = raw.rstrip(b"\r\n")
+    if old is not None:
+        return hmac.compare_digest(value, old.encode("utf-8"))
+    return bool(saved and verify(value.decode("ascii"), saved))
+
+
+def save_random(path, password, replace):
+    """Write 0600, exclusively on first use; rotate atomically on reset."""
+    raw = (password + "\n").encode("ascii")
+    if replace:
+        fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=".pass-", suffix=".tmp")
+    else:
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            raise ValueError("已有其他 pass.txt，未覆盖。请先移走该文件或指定 --password。")
+        name = str(path)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(raw)
+            out.flush()
+            os.fsync(out.fileno())
+        if replace:
+            os.replace(name, str(path))
+    except BaseException:
+        os.unlink(name)
+        raise
+
+
+def make_admin(db, reset=False, password=None, pass_file=None):
+    user = db.execute("SELECT id,password FROM users WHERE name='admin'").fetchone()
+    if password is not None:
+        validate_password(password)
+    if user and not reset and (password is None or verify(password, user["password"])):
+        return None  # Repeated launches must not invalidate sessions or Harness tokens.
+    generated = password is None
+    if generated:
+        password = secrets.token_urlsafe(18)
     encoded = encode_password(password)
     if user:
         revoke_user(db, user["id"])
@@ -53,6 +110,12 @@ def make_admin(db, reset):
     else:
         db.execute("INSERT INTO users(name,password,admin,created) VALUES('admin',?,1,?)",
                    (encoded, now()))
+    if pass_file is not None:
+        ours = bool(user and managed_secret(pass_file, saved=user["password"]))
+        if generated:
+            save_random(pass_file, password, ours)
+        elif ours:
+            pass_file.unlink()
     return password
 
 
@@ -95,16 +158,18 @@ def authenticate(db, sid, bearer):
     raise Problem("请先登录。", 401)
 
 
-def change_password(db, who, data):
+def change_password(db, who, data, pass_file=None):
     old = require(data, "old")
     new = require(data, "password")
     user = db.execute("SELECT * FROM users WHERE id=?", (who["id"],)).fetchone()
     if not verify(old, user["password"]):
         raise Problem("当前密码不正确。")
-    if len(new.strip()) < 12 or len(set(new)) < 6 or new == old:
+    if len(new.strip()) < 12 or len(set(new)) < 6 or not new.isprintable() or new == old:
         raise Problem("请设置与旧密码不同的强密码，至少 12 位且含 6 种不同字符。")
     db.execute("UPDATE users SET password=? WHERE id=?", (encode_password(new), who["id"]))
     revoke_user(db, who["id"])
+    if who["admin"] and pass_file is not None and managed_secret(pass_file, old=old):
+        pass_file.unlink()
     return {"ok": True}
 
 

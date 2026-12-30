@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 from stackkb import store
 from stackkb.db import connect, initialize, snapshot, transaction
-from .common import ROOT, SAMPLE_TEXT
+from .common import ROOT, EXAMPLES
 
 
 def verify(path, expected):
@@ -43,7 +43,7 @@ def main():
         snapshot(original,work)
         who=dict(id=1,name="admin",admin=True,scope="web")
         with closing(connect(work)) as db, transaction(db):
-            store.import_batch(db,who,dict(text=SAMPLE_TEXT,preview=False))
+            store.import_batch(db,who,dict(items=EXAMPLES))
         print("MODIFIED "+verify(work,(6,1)))
         shell=shutil.which("sh")
         if shell:

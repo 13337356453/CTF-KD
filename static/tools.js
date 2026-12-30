@@ -5,19 +5,12 @@ function table(headings,rows,empty) {
   return rows.length ? `<div class="table-wrap"><table><thead><tr>${headings.map(t=>"<th>"+t+"</th>").join("")}</tr></thead>
     <tbody>${rows.join("")}</tbody></table></div>` : `<div class="nothing">${esc(empty)}</div>`;
 }
-function download(blob,filename) {
-  const url=URL.createObjectURL(blob);
-  const a=document.createElement("a");
-  a.href=url;a.download=filename;
-  document.body.append(a);a.click();a.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),3000);
-}
-
 async function bridgePage() {
   const defaultTool=/Win/.test(navigator.platform) ? "python" : "python3";
   const clients=[["python","Python · python"],["python3","Python · python3"],["py -3","Python · py -3"],
                  ["curl","curl · Linux"],["curl.exe","curl.exe · Windows"],["api","仅生成 API Token"]];
-  page.innerHTML = header("Harness 接入","选择用途，为每台设备生成一段独立的 AGENTS.md 话术。") +
+  const team=S.user.admin?`<button class="btn" id="team">${icon("users",17)}队员账号</button>`:"";
+  page.innerHTML = header("AI 接入","选择用途，生成一段粘贴到 AGENTS.md 的话术。",team) +
     `<section class="surface pad">
       <form id="bridge-form" class="form-grid">
         <div class="choices">
@@ -26,8 +19,8 @@ async function bridgePage() {
             <span><strong>比赛检索</strong><small>只读，先返回 3 条摘要，再按 ID 分段读取。</small></span>${icon("circle")}</span>
           </label>
           <label class="choice"><input name="scope" type="radio" value="submit">
-            <span class="choice-body"><span class="choice-icon">${icon("edit",21)}</span>
-            <span><strong>刷题总结</strong><small>允许检索和新增知识，不能修改、删除或审核。</small></span>${icon("circle")}</span>
+            <span class="choice-body"><span class="choice-icon">${icon("book",21)}</span>
+            <span><strong>刷题总结</strong><small>AI 总结直接入库，写完即可检索。</small></span>${icon("circle")}</span>
           </label>
         </div>
         <div class="field-row">
@@ -47,7 +40,9 @@ async function bridgePage() {
       <div class="panel-head">${subs("key",S.user.admin?"团队接入凭据":"我的接入凭据")}${iconBtn("refresh","刷新凭据列表",'id="refresh-keys"')}</div>
       <div id="key-list"></div>
     </section>`;
+  $("#team")?.addEventListener("click",()=>go("team"));
   const form=$("#bridge-form");
+  form.elements.scope.value=S.purpose;
   function hints() {
     const tool=form.elements.tool.value;
     const apiOnly=tool==="api", python=tool.startsWith("py");
@@ -122,7 +117,7 @@ function credentialDialog(value) {
   $("#copy-login").onclick=()=>copyText("账号："+value.name+"\n密码："+value.password);
 }
 async function teamPage() {
-  page.innerHTML=header("团队管理","每位队员使用独立账号，方便管理笔记和访问凭据。")+
+  page.innerHTML=header("队员账号","每位队员使用独立账号与接入凭据。",'<button class="btn" id="back-bridge">返回接入</button>')+
     `<section class="surface pad">
       ${subs("users","创建队员账号")}
       <form id="create-member">
@@ -130,10 +125,11 @@ async function teamPage() {
           <button class="btn primary">${icon("plus",16)}创建账号</button></div>
         <p class="form-error" hidden></p>
       </form>
-      <div class="hint">队员可浏览已发布知识、导入导出、管理自己的条目及接入凭据。只有管理员可以审核和管理全队内容。</div>
+      <div class="hint">队员可检索、导入导出和接入 AI，只能删除自己账号写入或导入的知识。</div>
     </section>
     <section class="surface section-gap"><div class="panel-head">${subs("user","成员列表")}${iconBtn("refresh","刷新成员列表",'id="refresh-users"')}</div>
       <div id="member-list"></div></section>`;
+  $("#back-bridge").onclick=()=>go("bridge");
   const form=$("#create-member");
   form.onsubmit=e=>{
     e.preventDefault();
@@ -159,184 +155,208 @@ async function teamList() {
     <td>${u.notes} 条</td><td>${dt(u.created)}</td>
     <td>${u.admin?"—":`<div class="actions"><button class="link" data-uid="${u.id}" data-action="reset">重置密码</button>
       <button class="link ${u.active?"danger-text":""}" data-uid="${u.id}" data-action="${u.active?"disable":"enable"}">${u.active?"停用":"启用"}</button></div>`}</td></tr>`);
-  node.innerHTML=table(["账号","角色","状态","创建知识","加入日期","操作"],rows,"暂无队员");
+  node.innerHTML=table(["账号","角色","状态","入库数量","加入日期","操作"],rows,"暂无队员");
   $$("[data-uid]",node).forEach(btn=>btn.onclick=()=>busy(btn,async()=>{
     const {uid,action}=btn.dataset;
     const name=items.find(u=>u.id===+uid).name;
     const verb={enable:"启用",disable:"停用",reset:"重置密码"}[action];
     if(!await ask(verb+" · "+name+"？",action==="enable"?"恢复账号登录权限，不恢复旧 Token。":
-      "该队员的所有会话和接入凭据将失效，已创建的条目会保留。",verb,action!=="enable")) return;
+      "该队员的所有会话和接入凭据将失效，已入库的知识会保留。",verb,action!=="enable")) return;
     const result=await api("users/"+uid,{action});
     if(result.password) credentialDialog(result);else notify("账号已"+verb);
     await teamList();
   }));
 }
 
-// Split large files on record boundaries. Each part is previewed under a savepoint.
-function splitImport(source,format) {
-  const input=source.replace(/^\uFEFF/,"").trim();
-  if (!input) throw Error("请先选择文件或粘贴内容。");
-  let rows,fmt=format;
-  if (format!=="jsonl") {
-    try {
-      const value=JSON.parse(input);
-      const list=Array.isArray(value)?value:Array.isArray(value?.items)?value.items:[value];
-      rows=list.map(obj=>JSON.stringify(obj));
-      fmt="jsonl";
-    } catch (_) {
-      if (format==="json"||input.startsWith("[")) throw Error("JSON 格式错误，请检查引号、逗号和换行。");
+// JSONL is the native portable format: bound memory even for large team libraries.
+// Also accept legacy JSON arrays and objects exported by older versions.
+async function* readRecords(file) {
+  const decode=new TextDecoder("utf-8",{fatal:true});
+  if (/\.json$/i.test(file.name)) {
+    if(file.size>128*1024*1024) throw Error("旧版 JSON 超过 128 MiB，请使用逐行的 JSONL 文件。");
+    let value;
+    try { value=JSON.parse(decode.decode(await file.arrayBuffer())); }
+    catch (_) { throw Error("文件不是有效的 UTF-8 JSON。"); }
+    const list=Array.isArray(value)?value:value?.items;
+    if(!Array.isArray(list)) throw Error("请选择导出的知识库文件。");
+    for(let i=0;i<list.length;i++) yield [i+1,list[i]];
+    return;
+  }
+  let rest="", number=0;
+  const block=256*1024;
+  for(let start=0;start<file.size;start+=block) {
+    const bytes=await file.slice(start,start+block).arrayBuffer();
+    const more=start+block<file.size;
+    try { rest+=decode.decode(bytes,{stream:more}); }
+    catch (_) { throw Error("文件不是 UTF-8 编码。"); }
+    const lines=rest.split("\n");
+    rest=more?lines.pop():"";
+    if(rest.length>512*1024) throw Error("第 "+(number+1)+" 行过长，请确认文件是逐行 JSONL。");
+    for(const line of lines) {
+      number++;
+      if(!line.trim()) continue;
+      let value;
+      try { value=JSON.parse(line); } catch (_) { value=null; }
+      yield [number,value];
     }
   }
-  if (!rows) {rows=input.split("\n");fmt="jsonl";}
-  const parts=[];
-  const enc=new TextEncoder();
-  let lines=[],size=0,offset=0;
-  function flush() {
-    if (lines.some(line=>line.trim())) parts.push({text:lines.join("\n"),format:fmt,offset});
-    offset+=lines.length;lines=[];size=0;
-  }
-  for (const line of rows) {
-    const bytes=enc.encode(JSON.stringify(line)).length+2;
-    if (bytes>8*1024*1024) throw Error("单条记录过大，请检查文件格式。");
-    if (lines.length>=1000||size+bytes>8*1024*1024) flush();
-    lines.push(line);size+=bytes;
-  }
-  flush();
-  if (!parts.length) throw Error("没有可导入的条目。");
-  return parts;
 }
-async function importParts(parts,preview,status) {
-  const all={counts:{live:0,pending:0,duplicate:0,invalid:0},items:[],preview};
-  for (let i=0;i<parts.length;i++){
-    if (!status.isConnected) throw Error("导入页面已关闭。");
-    const part=parts[i];
-    status.textContent=(preview?"正在预检":"正在写入")+" · 第 "+(i+1)+" / "+parts.length+" 批";
-    const result=await api("import",{text:part.text,format:part.format,preview});
-    for(const key in all.counts) all.counts[key]+=result.counts[key];
-    result.items.forEach(item=>{item.line+=part.offset;all.items.push(item);});
+
+async function mergeFile(file,progress) {
+  const counts={live:0,duplicate:0,invalid:0},errors=[];
+  const encoder=new TextEncoder();
+  let items=[],lines=[],bytes=0,done=0;
+  async function send() {
+    if(!items.length) return;
+    if(!progress.isConnected) throw Error("已停止导入。");
+    progress.textContent="已处理 "+done+" 条，正在合并下一批…";
+    const part=await api("import",{items});
+    for(const key in counts) counts[key]+=part.counts[key];
+    for(const err of part.errors) {
+      if(errors.length<50) errors.push({line:lines[err.line-1],message:err.message});
+    }
+    done+=items.length;
+    items=[];lines=[];bytes=0;
   }
-  status.textContent="";
-  return all;
+  try {
+    for await (const [line,value] of readRecords(file)) {
+      const size=encoder.encode(JSON.stringify(value)).length+1;
+      if(size>512*1024) throw Error("第 "+line+" 条记录过大。");
+      if(items.length>=250||bytes+size>4*1024*1024) await send();
+      items.push(value);lines.push(line);bytes+=size;
+    }
+    await send();
+    if(!done) throw Error("文件中没有知识。");
+    return {counts,errors,done};
+  } catch(e) {
+    throw Error((done?"已处理 "+done+" 条。":"")+e.message+" 可重新选择同一文件继续，重复项会自动跳过。");
+  }
 }
-function importReport(target,result,nParts) {
-  const names={live:"自动发布",pending:"待审核",duplicate:"重复跳过",invalid:"格式错误"};
-  const colors={live:"green",pending:"amber",duplicate:"gray",invalid:"red"};
-  const {items,counts,preview}=result;
-  const problems=items.filter(item=>item.status!=="live");
-  const rows=problems.slice(0,100).map(item=>`<tr><td>${item.line}</td>
-    <td class="wide">${esc(item.title||"—")}</td><td><span class="badge ${colors[item.status]}">${names[item.status]}</span></td>
-    <td class="wide">${esc(item.message||item.reasons?.join("；")||"")}</td></tr>`);
-  target.innerHTML=`<div class="panel-head">${subs(preview?"review":"circle",preview?"预检结果 · 尚未写入":"导入完成")}
-      <span class="muted">共 ${items.length} 条</span></div>
-    <div class="counts">${Object.keys(names).map(k=>`<div><strong>${counts[k]}</strong>${names[k]}</div>`).join("")}</div>
-    ${rows.length?table(["序号","标题","处理","原因"],rows,""):""}
-    <div class="report-bottom"><p class="hint">${problems.length>100?"仅展开前 100 条异常。":""}${preview?
-      "确认时将重新查重，仅写入新条目。"+(nParts>1?"共 "+nParts+" 批，逐批提交；预检不含跨批重复。":""):"已跳过重复和错误条目。"}</p>
-      ${preview?`<button class="btn primary" id="commit" ${!(counts.live+counts.pending)?"disabled":""}>确认导入 ${counts.live+counts.pending} 条</button>`:
-       '<button class="btn" id="go-home">查看知识库</button>'}</div>`;
-  target.hidden=false;
-  target.scrollIntoView({block:"nearest"});
+
+function importReport(node,result) {
+  const {counts,errors,done}=result;
+  const rows=errors.map(e=>`<tr><td>${e.line}</td><td class="wide">${esc(e.message)}</td></tr>`);
+  node.innerHTML=`<div class="panel-head">${subs("circle","导入完成")}<span class="muted">共 ${done} 条</span></div>
+    <div class="counts"><div><strong>${counts.live}</strong>已入库</div><div><strong>${counts.duplicate}</strong>跳过重复</div>
+      <div><strong>${counts.invalid}</strong>格式错误</div></div>
+    ${rows.length?table(["文件序号","跳过原因"],rows,""):""}
+    <div class="report-bottom"><span class="hint">${counts.invalid>50?"仅显示前 50 条错误。":"原有知识未被覆盖。"}</span>
+      <button class="btn" id="go-home">查看知识库</button></div>`;
+  node.hidden=false;
+  $("#go-home").onclick=()=>go("library");
+  node.scrollIntoView({block:"nearest"});
 }
+
+async function clearDialog() {
+  const state=await api("changes");
+  if(!S.user||S.view!=="transfer"||S.importing) return;
+  if(!state.total) {await refreshStats(); if(S.view==="transfer" && S.user) transferPage();return;}
+  const expected="清空 "+state.total;
+  openModal(modalHead("清空团队知识库？")+`<form id="clear-form" class="pad form-grid">
+    <p>全部 <strong>${state.total}</strong> 条知识都会被删除，操作无法撤销。账号、密码和 AI 接入凭据将保留。</p>
+    <label>输入「${expected}」确认（中间有一个空格）
+      <input autocomplete="off" name="confirm" required autofocus></label>
+    <p class="form-error" hidden></p>
+    <div class="actions end"><button type="button" class="btn" data-close>取消</button>
+      <button type="submit" class="btn danger" disabled>永久删除</button></div>
+    </form>`);
+  const form=$("#clear-form"), submit=$("[type=submit]",form);
+  form.oninput=()=>{submit.disabled=form.elements.confirm.value!==expected;};
+  form.onsubmit=e=>{
+    e.preventDefault();
+    if(form.elements.confirm.value!==expected) return;
+    busy(submit,async()=>{
+      const result=await api("items",{confirm:expected,revision:state.revision},"DELETE");
+      closeModal();
+      await refreshStats();
+      await go("library");
+      notify("已删除 "+result.deleted+" 条知识");
+    },$(".form-error",form));
+  };
+}
+
 function transferPage() {
-  page.innerHTML=header("导入导出","用 UTF-8 JSON 或 JSONL 在离线设备间迁移知识。")+
+  page.innerHTML=header("导入导出","把知识库带到另一台设备。文件只包含知识，不包含账号、密码或接入凭据。")+
     `<div class="transfer-grid">
-      <section class="surface pad">
-        ${subs("upload","批量导入")}
-        <form id="import-form" class="form-grid">
-          <label class="dropzone" id="dropzone">
-            <input type="file" id="file" accept=".json,.jsonl,.ndjson,.txt">
-            ${icon("upload",24)}<strong id="file-name">选择文件或拖放到此处</strong>
-            <span>JSON 数组 / 每行一个 JSON 对象</span>
-          </label>
-          <label>或粘贴文本<textarea rows="6" id="import-text" class="mono" spellcheck="false" placeholder='[{"title":"标题","body":"写下可复用的具体步骤…"}]'></textarea></label>
-          <div class="actions apart"><button type="button" class="link" id="use-template">填入空白模板</button>
-            <button type="submit" class="btn primary" id="preview">${icon("review",17)}开始预检</button></div>
-          <p class="hint" id="progress" aria-live="polite"></p><p class="form-error" hidden></p>
-        </form>
+      <section class="surface pad move-card">
+        ${subs("download","导出知识库")}
+        <div class="move-body"><div class="move-total"><strong id="export-total">${S.stats.total}</strong> 条知识</div>
+          <p class="muted">下载一个 JSONL 文件，换台设备直接导入。</p></div>
+        <button class="btn primary" id="export">${icon("download",17)}导出全部知识</button>
       </section>
-      <section class="surface pad">
-        ${subs("download","导出知识")}
-        <form id="export-form" class="form-grid">
-          <label>范围<select name="range"><option value="live">全部已发布（${S.stats.total}）</option>
-            <option value="mine">我创建的已发布知识</option>
-            <option value="starred">我的收藏</option><option value="pending">可见的待审核知识</option></select></label>
-          <label>方向<select name="category">${options(S.stats.categories,"","全部方向")}</select></label>
-          <label>格式<select name="format"><option value="json">JSON 数组</option><option value="jsonl">JSONL · 每行一条</option></select></label>
-          <div class="hint">导出正文及相关字段，不含账号、Token、收藏状态和审核决定。重新导入时会再次审核。</div>
-          <button type="submit" class="btn">${icon("download",17)}下载知识文件</button>
-        </form>
+      <section class="surface pad move-card">
+        ${subs("upload","导入知识库")}
+        <label class="dropzone" id="dropzone">
+          <input type="file" id="file" accept=".jsonl,.ndjson,.json">
+          ${icon("upload",25)}<strong id="file-name">选择文件，或拖放到这里</strong>
+          <span>JSONL / JSON · 合并并跳过重复项</span>
+        </label>
+        <button type="button" class="btn" id="merge" disabled>${icon("upload",17)}合并导入</button>
+        <p class="hint" id="progress" aria-live="polite"></p><p class="form-error" id="import-error" hidden></p>
       </section>
     </div>
-    <div class="surface section-gap" id="report" hidden></div>
-    <section class="surface pad section-gap format-info">${subs("file","数据格式")}
-      <p><code>title</code> 标题和 <code>body</code> 正文必填。建议同时提供 <code>summary</code> 摘要、<code>source</code> 来源、<code>evidence</code> 验证记录、<code>category</code> 方向与 <code>tags</code> 标签数组。</p>
-      <button type="button" class="link" id="get-template">${icon("download",15)}下载 JSON 模板</button>
-    </section>`;
-  const input=$("#import-text"),file=$("#file"),report=$("#report"),drop=$("#dropzone");
-  const progress=$("#progress"), err=$(".form-error",$("#import-form"));
-  let format="auto", parts=null;
-  function reset(){
-    parts=null;report.hidden=true;progress.textContent="";errorBox(err);format="auto";
-    file.value="";$("#file-name").textContent="选择文件或拖放到此处";
+    <section class="surface section-gap" id="report" hidden></section>
+    ${S.user.admin?`<section class="surface pad section-gap clear-zone" id="clear-zone">
+      <div><h2>清空知识库</h2><p class="muted">删除全队的所有知识。建议先导出备份。</p></div>
+      <button class="btn danger-text" id="clear-library">${icon("trash",16)}清空知识库</button></section>`:""}`;
+  const input=$("#file"),report=$("#report"),drop=$("#dropzone"),merge=$("#merge");
+  const progress=$("#progress"),err=$("#import-error"),exp=$("#export");
+  const clear=$("#clear-library");
+  let chosen=null;
+  function sync() {
+    $("#export-total").textContent=S.stats.total;
+    exp.disabled=!S.stats.total||S.importing;
+    if(clear) {
+      clear.disabled=S.importing;
+      $("#clear-zone").hidden=!S.stats.total;
+    }
+    input.disabled=S.importing;
+    merge.disabled=!chosen||S.importing;
   }
-  async function setFile(f){
-    if(!f) return;
-    reset();input.value="";
-    if(f.size>64*1024*1024) {errorBox(err,"请将文件拆到 64 MiB 以内再导入。");return;}
-    try{
-      input.value=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());
-      format=/\.(jsonl|ndjson)$/i.test(f.name)?"jsonl":/\.json$/i.test(f.name)?"json":"auto";
-      $("#file-name").textContent=f.name;
-    }catch(_){errorBox(err,"读取失败，请检查文件是否为 UTF-8 编码。");}
+  function choose(f) {
+    if(!f||S.importing) return;
+    errorBox(err);report.hidden=true;input.value="";chosen=null;
+    $("#file-name").textContent=f.name;
+    if(!/\.(json|jsonl|ndjson)$/i.test(f.name)) errorBox(err,"请选择 JSONL 或 JSON 文件。");
+    else chosen=f;
+    sync();
   }
-  file.onchange=()=>setFile(file.files[0]);
-  input.oninput=reset;
+  input.onchange=()=>choose(input.files[0]);
   drop.ondragover=e=>{e.preventDefault();drop.classList.add("drag");};
   drop.ondragleave=()=>drop.classList.remove("drag");
-  drop.ondrop=e=>{e.preventDefault();drop.classList.remove("drag");setFile(e.dataTransfer.files[0]);};
-  const template=JSON.stringify([{title:"",category:"通用",summary:"",body:"",tags:[],source:"",evidence:""}],null,2);
-  $("#get-template").onclick=()=>download(new Blob([template+"\n"],{type:"application/json"}),"ctf-kd-template.json");
-  $("#use-template").onclick=async()=>{
-    if(input.value.trim() && !await ask("替换当前内容？","已粘贴或选择的内容将被空白模板替换。","替换"))return;
-    reset();input.value=template;input.focus();
-    const pos=template.indexOf('""')+1;input.setSelectionRange(pos,pos);
+  drop.ondrop=e=>{
+    e.preventDefault();drop.classList.remove("drag");
+    if(e.dataTransfer.files.length!==1) {errorBox(err,"每次请选择一个知识库文件。");return;}
+    choose(e.dataTransfer.files[0]);
   };
-  function perform(preview,btn) {
-    busy(btn,async()=>{
-      errorBox(err);
-      if (preview) {report.hidden=true;parts=splitImport(input.value,format);}
-      if (!parts) throw Error("请重新预检。");
-      const frozen=parts;
-      file.disabled=input.disabled=$("#use-template").disabled=true;
-      try {
-        const result=await importParts(frozen,preview,progress);
-        if(frozen!==parts || !report.isConnected) return;
-        importReport(report,result,frozen.length);
-        if(preview) $("#commit").onclick=e=>perform(false,e.currentTarget);
-        else {
-          parts=null;$("#go-home").onclick=()=>go("library");
-          await refreshStats();
-          if ($("#export-form")) $("#export-form").elements.range.options[0].textContent="全部已发布（"+S.stats.total+"）";
-          notify("导入完成");
-        }
-      } finally {
-        file.disabled=input.disabled=$("#use-template").disabled=false;
-        progress.textContent="";
+  merge.onclick=async()=>{
+    if(!chosen||S.importing) return;
+    S.importing=true;sync();errorBox(err);report.hidden=true;
+    progress.textContent="正在读取文件…";
+    try {
+      const result=await mergeFile(chosen,progress);
+      if(!report.isConnected) return;
+      importReport(report,result);
+      chosen=null;
+      $("#file-name").textContent="选择文件，或拖放到这里";
+    } catch(e) {errorBox(err,e.message);}
+    finally {
+      S.importing=false;
+      progress.textContent="";
+      if(report.isConnected) {
+        try {await refreshStats();} catch(e) {notify(e.message,true);}
+        if(report.isConnected) sync();
       }
-    },err);
-  }
-  $("#import-form").onsubmit=e=>{e.preventDefault();perform(true,e.submitter);};
-  $("#export-form").onsubmit=e=>{
-    e.preventDefault();
-    const data=Object.fromEntries(new FormData(e.target));
-    busy(e.submitter,async()=>{
-      const params=new URLSearchParams({format:data.format,category:data.category});
-      if(data.range==="pending") params.set("stage","pending");
-      if(["mine","starred"].includes(data.range)) params.set(data.range,"1");
-      const res=await fetch("/api/export?"+params);
-      if(res.status===401){showLogin("登录已过期。");return;}
-      if(!res.ok) throw Error("导出未完成，请重试。");
-      download(await res.blob(),"ctf-kd-"+dt(Date.now()/1000)+"."+data.format);
-    });
+    }
   };
+  exp.onclick=()=>busy(exp,async()=>{
+    // Native browser download; never buffer the library in the page.
+    await api("changes");
+    const a=document.createElement("a");
+    a.href="/api/export?format=jsonl";
+    a.download="ctf-kd.jsonl";
+    document.body.append(a);a.click();a.remove();
+  });
+  if(clear) clear.onclick=()=>busy(clear,clearDialog);
+  sync();
 }

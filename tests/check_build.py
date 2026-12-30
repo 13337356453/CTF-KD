@@ -30,7 +30,7 @@ def check(app):
             version = re.search(r"CTF-KD ([0-9.]+)", startup)[1]
             port = int(re.search(r"127\.0\.0\.1:(\d+)", startup)[1])
 
-            def api(route, data=None, token=None):
+            def api(route, data=None, token=None, status_only=False):
                 nonlocal cookie
                 headers = {"X-KD": "1", "Content-Type": "application/json"}
                 if token:
@@ -43,6 +43,8 @@ def check(app):
                                    json.dumps(data).encode() if data else None, headers)
                     response = client.getresponse()
                     val = json.loads(response.read())
+                    if status_only:
+                        return response.status
                     if response.status != 200:
                         raise ValueError((route, response.status))
                     if response.getheader("Set-Cookie"):
@@ -51,19 +53,33 @@ def check(app):
                 finally:
                     client.close()
 
-            pw = re.search(r"Password: (\S+)", startup)[1]
+            f = Path(tmp) / "pass.txt"
+            pw = f.read_text(encoding="utf-8").strip() if f.exists() else re.search(r"Password: (\S+)", startup)[1]
             api("login", dict(name="admin", password=pw))
+            writer = api("keys", dict(url="http://127.0.0.1:%d" % port, scope="submit", tool="api", label="QA"))
             status = api("items", dict(title="导频与载频漂移", category="Misc",
                          summary="先由导频标定每帧载频的漂移。",
                          body="从前八个已知符号分别求频率，对照相邻窗口，逐帧更新局部映射。",
-                         source="离线样本", evidence="输入 8 个符号，观察到 4 个不同频率。"))
+                         source="离线样本", evidence="输入 8 个符号，观察到 4 个不同频率。"), token=writer["token"])
             if status["status"] != "live":
                 raise ValueError("Test note was not published")
             key = api("keys", dict(url="http://127.0.0.1:%d" % port, scope="read", tool="api", label="QA"))
             query = "pilot drift carrier"
             found = api("search?"+urlencode(dict(q=query)), token=key["token"])
             top = "#%d" % found["items"][0]["id"] if found["items"] else "-"
-            print('version=%s query="%s" hits=%d first=%s' % (version, query, found["total"], top))
+            if top != "#1" or found["total"] != 1:
+                raise ValueError("wrong search result")
+            # An intentionally short, valid summary distinguishes immediate
+            # ingestion from the legacy staging route. No real accounts or notes.
+            short = {"title": "偏移标记", "body": "OffsetLabel = 17"}
+            added = api("items", short, token=writer["token"])
+            hits = api("search?q=OffsetLabel", token=key["token"])["total"]
+            web = api("items", {"title": "网页权限", "body": "BrowserInput = 19"}, status_only=True)
+            actual = (f.is_file(), web, added["status"], hits)
+            expected = (False, 200, "pending", 0) if version.startswith("1.") else (True, 403, "live", 1)
+            if actual != expected:
+                raise ValueError(("wrong first start or permissions", actual))
+            print('version=%s pass.txt=%s web_POST=%d AI=%s hits=%d' % (version, *actual))
         finally:
             proc.terminate()
             proc.wait(timeout=10)

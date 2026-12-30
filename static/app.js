@@ -17,8 +17,6 @@ const paths = {
   panel:'M5 3.5h14Q21.5 3.5 21.5 6v12q0 2.5-2.5 2.5H5q-2.5 0-2.5-2.5V6q0-2.5 2.5-2.5 M9 4v16',
   keyboard:'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2 M5.5 9H6m3.5 0h.5m4 0h.5m3.5 0h.5 M6 12h.5m3 0h.5m4 0h.5m3.5 0h.5 M9 15.5h6',
   library:'M4 4h5v16H4z M9 4h4v16H9z M14.7 5l4-1 3.2 15-4.1 1z M4 8h5 M9 16h4',
-  star:'m12 2.5 3 6.2 6.8 1-4.9 4.8 1.2 6.8-6.1-3.2-6.1 3.2 1.2-6.8-4.9-4.8 6.8-1z',
-  review:'M9 4H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3 M9 2h6v4H9z M8 13l3 3 5-6',
   plug:'m14 6 4-4 M18 10l4-4 M11 5l8 8 M12 6l-5 5q-3 3 0 6t6 0l5-5 M7 17l-5 5',
   transfer:'M8 3v17M3 8l5-5 5 5 M16 21V4 M11 16l5 5 5-5',
   gear:'M10 2h4l.6 2.4 2.1.9 2.2-1.2 2.7 2.8-1.1 2.1.8 2.1 1.2.4V14l-2 1-.8 2 1 2-2.5 2.2-2.2-1-2 .8-.5 1h-3l-.6-1.9-2-.8-2.2 1-2.6-2.6 1-2.1-.9-2.1-1.6-.6V10l2-.6.9-2-1-2.1 2.5-2.4 2.2 1L10 3z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',
@@ -32,7 +30,6 @@ const paths = {
   info:'M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0 M12 11v6 M12 7v.1',
   trash:'M3 6h18M10 10v7m4-7v7M5 6l1 14q0 1 1 1h10q1 0 1-1l1-14 M9 6V3h6v3',
   copy:'M9 9h12v12H9z M15 6V3H3v12h3',
-  edit:'m4 16-1 5 5-1L21 7l-4-4z M14 6l4 4',
   tag:'M3 4h9l10 10-8 8L3 11z M8 8.5h.2',
   layers:'m2 8 10-5 10 5-10 5z M2 12l10 5 10-5 M2 16l10 5 10-5',
   sort:'M4 6h11M4 11h8M4 16h5 M18 5v14m-3-3 3 3 3-3',
@@ -54,13 +51,12 @@ const iconBtn = (name, label, fields="", extra="") =>
   `<button type="button" class="icon-btn ${extra}" title="${esc(label)}" aria-label="${esc(label)}" ${fields}>${icon(name)}</button>`;
 const page = $("#page"), modal = $("#modal"), confirmBox = $("#confirm"), toast = $("#toast");
 const S = {user:null, stats:null, view:"library", q:"", tag:"", category:"", mine:false, sort:"",
-           offset:0, docs:[], selected:-1, seq:0, generation:0, editing:false};
+           offset:0, docs:[], selected:-1, seq:0, generation:0, importing:false};
 const views = {
-  library:["全部知识","library"], favorites:["我的收藏","star"], review:["待审核","review"],
-  bridge:["Harness 接入","plug"], transfer:["导入导出","transfer"], team:["团队管理","users"]
+  library:["知识库","library"], bridge:["AI 接入","plug"], transfer:["导入导出","transfer"],
+  team:["队员账号","users"]
 };
-const browseViews = ["library","favorites","review"];
-const canBrowse = () => browseViews.includes(S.view);
+const canBrowse = () => S.view==="library";
 const mobile = () => matchMedia("(max-width: 820px)").matches;
 const dt = (ts, time=false) => {
   const date = new Date(ts*1000);
@@ -142,7 +138,6 @@ function modalHead(title, extra="") {
 }
 function openModal(content, type="small") {
   if (toast.parentNode === modal) document.body.append(toast);
-  S.editing = type === "editor";
   modal.className = type;
   modal.innerHTML = content;
   if (!modal.open) modal.showModal();
@@ -151,7 +146,6 @@ function openModal(content, type="small") {
   if (focus) focus.focus({preventScroll:true});
 }
 function closeModal() {
-  S.editing = false;
   if (toast.parentNode === modal) document.body.append(toast);
   modal.close();
   modal.replaceChildren();
@@ -167,12 +161,9 @@ function ask(title, desc, action="确认", danger=false) {
   return new Promise(resolve => confirmBox.addEventListener("close", () =>
     resolve(confirmBox.returnValue === "yes"), {once:true}));
 }
-async function dismiss() {
-  if (!S.editing || !$("#editor")?.dataset.dirty ||
-      await ask("放弃修改？","尚未保存的内容将丢失。","放弃",true)) closeModal();
-}
 function showLogin(message="") {
   S.user = S.stats = null;
+  S.importing = false;
   S.seq++; S.generation++;
   S.docs = [];
   if (confirmBox.open) confirmBox.close();
@@ -219,24 +210,24 @@ async function refreshStats() {
 function drawNav() {
   if (!S.user) return;
   const d = S.stats || {};
-  const line = (id, n) => `<button class="nav-link ${id===S.view?"active":""}" data-view="${id}"
-    ${id===S.view?'aria-current="page"':""}>${icon(views[id][1],19)}${views[id][0]}
-    ${n == null?"":`<span class="nav-count ${id==="review" && n?"attention":""}">${n}</span>`}</button>`;
+  const line = (id, n) => `<button class="nav-link ${(id===S.view||id==="bridge"&&S.view==="team")?"active":""}" data-view="${id}"
+    ${(id===S.view||id==="bridge"&&S.view==="team")?'aria-current="page"':""}>${icon(views[id][1],19)}${views[id][0]}
+    ${n == null?"":`<span class="nav-count">${n}</span>`}</button>`;
   const tags = (d.tags || []).slice(0,8);
-  $("#navigation").innerHTML = `<div class="nav-group"><h3>知识管理</h3>
-    ${line("library",d.total)}${line("favorites",d.starred)}${line("review",d.pending)}</div>
-    <div class="nav-group"><h3>协作工具</h3>${line("bridge")}${line("transfer")}${S.user.admin?line("team"):""}</div>
+  $("#navigation").innerHTML = `<div class="nav-group"><h3>工作台</h3>
+    ${line("library",d.total)}${line("bridge")}${line("transfer")}</div>
     ${tags.length ? `<div class="nav-group tag-block"><h3>常用标签</h3><div class="side-tags">
       ${tags.map(([tag,n]) => `<button data-side-tag="${esc(tag)}" title="${esc(tag)} · ${n} 条" class="${tag===S.tag&&canBrowse()?"active":""}"># ${esc(tag)}</button>`).join("")}
       </div></div>` : ""}`;
 }
 async function go(id, preset={}) {
   if (!S.user) return;
-  if (!Object.hasOwn(views,id) || (id === "team" && !S.user.admin)) id = "library";
+  if (S.importing) { notify("正在导入文件，请稍候");return; }
+  if (!Object.prototype.hasOwnProperty.call(views,id) || (id === "team" && !S.user.admin)) id = "library";
   if (modal.open) closeModal();
   S.seq++;
   const generation = ++S.generation;
-  Object.assign(S, {view:id,q:"",tag:"",category:"",mine:false,sort:"",offset:0,docs:[],selected:-1}, preset);
+  Object.assign(S, {view:id,q:"",tag:"",category:"",purpose:"read",mine:false,sort:"",offset:0,docs:[],selected:-1}, preset);
   history.replaceState(null, "", "#"+id);
   document.body.classList.remove("nav-open");
   document.title = views[id][0]+" · 栈笺 CTF-KD";
@@ -244,7 +235,7 @@ async function go(id, preset={}) {
   drawNav();
   window.scrollTo(0,0);
   try {
-    if (!S.stats) await refreshStats();
+    if (!S.stats || id==="transfer") await refreshStats();
     if (generation !== S.generation) return;
     if (canBrowse()) return await browse();
     if (id === "bridge") return await bridgePage();
@@ -254,7 +245,7 @@ async function go(id, preset={}) {
 }
 function shortcuts() {
   const rows = [["聚焦搜索框","Ctrl / ⌘ + K"], ["快速搜索","/"], ["移动选择","↑  ↓"],
-    ["打开选中知识","Enter"],["新建知识","N"],["保存正在编辑的知识","Ctrl / ⌘ + Enter"],["关闭弹窗或清空搜索","Esc"]];
+    ["打开选中知识","Enter"],["关闭弹窗或清空搜索","Esc"]];
   openModal(modalHead("键盘快捷键") + `<div class="pad key-list">${rows.map(([s,k]) =>
     `<div>${s}<kbd>${k}</kbd></div>`).join("")}</div>`);
 }
@@ -266,7 +257,7 @@ function account() {
     <label>当前密码<input type="password" name="old" autocomplete="current-password" required maxlength="256"></label>
     <label>新密码<input type="password" name="password" required minlength="12" maxlength="256" autocomplete="new-password" placeholder="至少 12 位，包含 6 种不同字符"></label>
     <label>确认新密码<input type="password" name="repeat" required minlength="12" maxlength="256" autocomplete="new-password"></label>
-    <div class="hint">修改密码将注销本账号的所有会话，并撤销全部接入凭据。</div>
+    <div class="hint">修改后本账号将退出所有设备，接入凭据也会失效。${S.user.admin?"原随机密码文件会移除，新密码由你保管。":""}</div>
     <p class="form-error" hidden></p><button class="btn primary" type="submit">修改密码</button></form>`);
   $("#logout").onclick = e => busy(e.currentTarget, async () => {
     await api("logout",{}); showLogin(); history.replaceState(null,"",location.pathname);
@@ -283,13 +274,7 @@ function account() {
 }
 function keyHandler(e) {
   if (!S.user || e.isComposing || confirmBox.open) return;
-  if (modal.open) {
-    if (S.editing && (e.ctrlKey || e.metaKey) && e.key==="Enter") {
-      e.preventDefault();
-      $("#save-note")?.click();
-    }
-    return;
-  }
+  if (modal.open) return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==="k") {
     e.preventDefault();
     if (!canBrowse()) go("library");
@@ -305,8 +290,9 @@ function keyHandler(e) {
     $("#query")?.focus();return;
   }
   if (!canBrowse()) return;
-  if (!typing && e.key.toLowerCase()==="n") { e.preventDefault();editNote();return; }
   if (e.key==="Escape" && $("#query")) {
+    S.selected=-1;
+    $(".chosen")?.classList.remove("chosen");
     if (S.q) { e.preventDefault();$("#query").value=""; $("#query").dispatchEvent(new Event("input")); }
     else $("#query").blur();
   }
@@ -319,7 +305,7 @@ function keyHandler(e) {
   if (e.key==="Enter" && !e.target.closest("button,a") && S.docs.length) {
     e.preventDefault();
     const doc = S.docs[Math.max(0,S.selected)];
-    viewNote(doc.id,doc.stage);
+    viewNote(doc.id);
   }
 }
 
@@ -340,19 +326,19 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (item.dataset.view) go(item.dataset.view);
     else if (item.dataset.sideTag) go("library",{tag:S.tag===item.dataset.sideTag?"":item.dataset.sideTag});
   };
-  $("#account").onclick = account;
+  $("#account").onclick = () => S.importing ? notify("正在导入文件，请稍候") : account();
   $("#shortcuts").onclick = shortcuts;
-  modal.addEventListener("cancel",e=>{e.preventDefault();dismiss();});
+  modal.addEventListener("cancel",e=>{e.preventDefault();closeModal();});
   modal.addEventListener("click",e=>{
-    if (e.target.closest("[data-close]")) dismiss();
+    if (e.target.closest("[data-close]")) closeModal();
     else if (e.target===modal) {
       const r=modal.getBoundingClientRect();
-      if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) dismiss();
+      if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) closeModal();
     }
   });
   document.addEventListener("keydown",keyHandler);
   window.addEventListener("beforeunload", e => {
-    if(S.editing && $("#editor")?.dataset.dirty) { e.preventDefault();e.returnValue=""; }
+    if(S.importing) { e.preventDefault();e.returnValue=""; }
   });
   window.addEventListener("hashchange", () => {
     if (S.user && !modal.open) go(location.hash.slice(1));

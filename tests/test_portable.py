@@ -17,7 +17,7 @@ from zipfile import ZipFile
 from build import pack, runtime
 from stackkb import auth, store
 from stackkb.db import connect, initialize, snapshot, transaction
-from .common import ROOT, SAMPLE_TEXT
+from .common import ROOT, EXAMPLES
 
 
 class PortabilityTests(unittest.TestCase):
@@ -42,6 +42,8 @@ class PortabilityTests(unittest.TestCase):
                 self.assertIn("Ready.",text)
                 port=int(re.search(r"127\.0\.0\.1:(\d+)",text)[1])
                 self.assertTrue((app.parent/"data"/"knowledge.sqlite3").is_file())
+                self.assertTrue((app.parent/"pass.txt").is_file())
+                self.assertFalse((Path(work)/"pass.txt").exists())
                 for url,source in [("/","static/index.html"),("/app.js","static/app.js"),
                                     ("/kb.py","kb.py"),("/tools.js","static/tools.js")]:
                     with closing(http.client.HTTPConnection("127.0.0.1",port,timeout=10)) as conn:
@@ -95,7 +97,7 @@ class PortabilityTests(unittest.TestCase):
                 actor,sid=auth.login(db,dict(name="admin",password=original))
                 auth.new_key(db,actor,dict(label="key",scope="read",mode="token"))
                 self.assertTrue(sid)
-                store.import_batch(db,actor,dict(text=SAMPLE_TEXT,preview=False))
+                store.import_batch(db,actor,dict(items=EXAMPLES))
             fresh=initialize(path,True)
             self.assertNotEqual(fresh,original)
             with closing(connect(path)) as db:
@@ -115,7 +117,7 @@ class PortabilityTests(unittest.TestCase):
             with closing(connect(path)) as db:
                 actor,_=auth.login(db,dict(name="admin",password=pw))
                 with transaction(db):
-                    store.import_batch(db,actor,dict(text=SAMPLE_TEXT,preview=False))
+                    store.import_batch(db,actor,dict(items=EXAMPLES))
                 snapshot(path,target)
                 store.delete(db,actor,1,1)
                 self.assertEqual(store.stats(db,actor)["total"],5)
@@ -144,7 +146,15 @@ class PortabilityTests(unittest.TestCase):
                         if "Ready." in line: break
                     text="".join(lines)
                     self.assertIn("bind 0.0.0.0",text)
-                    self.assertEqual("Password: " in text,first)
+                    self.assertNotIn("Password: ", text)
+                    self.assertIn("pass.txt", text)
+                    raw=(Path(td)/"pass.txt").read_text(encoding="utf-8").strip()
+                    self.assertRegex(raw,r"^[a-zA-Z0-9_-]{24}$")
+                    self.assertNotIn(raw,text)
+                    if first:
+                        original=raw
+                    else:
+                        self.assertEqual(raw,original)
                     port=int(re.search(r"127\.0\.0\.1:(\d+)",text)[1])
                     with closing(http.client.HTTPConnection("127.0.0.1",port,timeout=10)) as conn:
                         conn.request("GET","/")
@@ -164,4 +174,5 @@ class PortabilityTests(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn("RESTORE OK",result.stdout)
             self.assertNotEqual(invoke(["--data-dir",td,"--restore",str(backup)]).returncode,0)
-            self.assertIn("Password: ",invoke(["--data-dir",td,"--reset-admin"]).stdout)
+            self.assertIn("pass.txt",invoke(["--data-dir",td,"--reset-admin"]).stdout)
+            self.assertNotEqual((Path(td)/"pass.txt").read_text(encoding="utf-8").strip(),original)

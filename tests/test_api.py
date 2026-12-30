@@ -5,7 +5,7 @@ import json
 from stackkb import auth
 from stackkb.db import connect
 from stackkb.web import MAX_BODY, STATIC
-from .common import EXAMPLES, SAMPLE_TEXT, HttpCase, note
+from .common import EXAMPLES, HttpCase, note
 
 
 class ApiTests(HttpCase):
@@ -35,7 +35,7 @@ class ApiTests(HttpCase):
         self.call("items",b"{invalid",expect=400)
         self.call("items",b'{"title":"\\ud800"}',expect=400)
         self.call("items",[],expect=400)
-        self.call("items",{"title":None},expect=422)
+        self.call("items",{"title":None},token=self.key("submit")["token"],expect=422)
         self.call("search?offset=-1",expect=400)
         self.call("search?limit=10000",expect=400)
         self.call("search?stage=other",expect=400)
@@ -73,16 +73,16 @@ class ApiTests(HttpCase):
         self.call("users",{"name":"another"},cookie=member,expect=403)
         self.call("users",{"name":"ADMIN"},expect=409)
         self.call("users/1",{"action":"disable"},expect=404)
-        active=self.call("items",note(),cookie=member)
+        active=self.call("items",note(),token=self.key("submit",cookie=member)["token"])
         path="items/%d"%active["id"]
-        self.assertTrue(self.call(path)["editable"])
-        self.assertFalse(self.call(path,cookie=second)["editable"])
-        self.call(path,dict(note(),version=1),method="PUT",cookie=second,expect=403)
+        self.assertTrue(self.call(path)["deletable"])
+        self.assertFalse(self.call(path,cookie=second)["deletable"])
+        self.call(path,dict(note(),version=1),method="PUT",cookie=second,expect=404)
         self.call(path,{"version":1},method="DELETE",cookie=second,expect=403)
         token=self.key(cookie=member)
         self.assertFalse(self.call("keys",cookie=second)["items"])
         self.call("keys/%d"%token["id"],{},"DELETE",cookie=second,expect=404)
-        self.assertEqual(len(self.call("keys")["items"]),1)
+        self.assertEqual(len(self.call("keys")["items"]),2)
         member_path="users/%d"%user["id"]
         self.call(member_path,{"action":"disable"})
         self.call("me",cookie=member,expect=401)
@@ -98,101 +98,90 @@ class ApiTests(HttpCase):
         self.assertTrue(self.login(user["name"],"多字符组合OnlyForTesting"))
         self.assertEqual(self.call("stats")["total"],1)
 
-    def test_approval_isolation_conflict_and_live_edit(self):
+    def test_only_ai_can_create_and_no_edit_or_workflow(self):
         _,member=self.member()
-        _,second=self.member("另一队员")
-        entry=self.call("items",note(evidence=""),cookie=member)
-        self.assertEqual(entry["status"],"pending")
-        path="items/%d"%entry["id"]
+        for web in (member,self.cookie):
+            self.call("items", note(), cookie=web, expect=403)
+        writer=self.key("submit", cookie=member)["token"]
+        data={"title":"AI 短记","body":"offset=2"}
+        obj=self.call("items",data,token=writer)
+        self.assertEqual(set(obj),{"id","status"})
+        self.assertEqual(obj["status"],"live")
+        path="items/%d"%obj["id"]
+        self.call(path,dict(data,version=1),"PUT",expect=404)
+        self.call(path+"/review",dict(action="approve"),expect=404)
+        self.call(path+"/star",{"starred":True},expect=404)
+        self.call(path+"?stage=pending",expect=400)
+        self.call("search?stage=pending",expect=400)
+        self.call("search?starred=1",expect=400)
+        self.assertEqual(self.call(path)["summary"],"offset=2")
+        self.assertEqual(self.call("search?mine=1",cookie=member)["total"],1)
+        self.assertEqual(self.call("search?mine=1")["total"],0)
+        for row in (self.call("search")["items"][0],self.call(path),self.call("stats")):
+            self.assertFalse({"score","reasons","pending","has_pending","reviewer","stage",
+                              "editable","starred"}.intersection(row))
+        self.call(path,dict(version=True),"DELETE",expect=409)
+        self.call(path,dict(version=2),"DELETE",expect=409)
+        self.call(path,dict(version=1),"DELETE")
         self.call(path,expect=404)
-        self.call(path+"?stage=pending",cookie=second,expect=404)
-        self.assertEqual(self.call("search?stage=pending",cookie=second)["total"],0)
-        self.assertEqual(self.call("stats",cookie=member)["pending"],1)
-        self.assertEqual(self.call("stats")["total"],0)
-        self.call(path+"/review",dict(version=1,action="approve"),cookie=member,expect=403)
-        self.call(path+"/review",dict(version=1,action="approve"))
-        live=self.call(path)
-        self.assertEqual(live["reviewer"],"admin")
-        self.assertEqual(live["version"],2)
-        self.call(path,dict(note(),version=1),"PUT",expect=409)
-        self.call(path,dict(note(),version=True),"PUT",expect=409)
-        self.call(path,dict(note(),version=2,body="修改后还有细节待确认，保留原版直到新内容审核完毕。"),"PUT")
-        self.assertEqual(self.call(path)["body"],note()["body"])
-        self.assertNotEqual(self.call(path+"?stage=pending")["body"],note()["body"])
-        self.call(path+"/review",dict(action="reject",version=3))
-        self.assertEqual(self.call(path)["version"],4)
-        self.call(path+"?stage=pending",expect=404)
-        self.call(path+"/star",dict(starred=True))
-        self.assertEqual(self.call("search?starred=1")["total"],1)
-        self.assertEqual(self.call("search?starred=1",cookie=member)["total"],0)
-        update=dict(note(),title="修改后的笔记",version=4)
-        self.assertEqual(self.call(path,update,"PUT",cookie=member)["status"],"live")
-        self.assertEqual(self.call(path)["version"],5)
-        self.assertEqual(self.call(path,dict(update,version=5),"PUT")["status"],"unchanged")
-        self.call(path,dict(version=4),"DELETE",expect=409)
-        self.call(path,dict(version=5),"DELETE",cookie=member)
-        self.call(path,expect=404)
-        self.assertEqual(self.call("stats")["starred"],0)
 
-    def test_review_automatic_recheck_and_rejection(self):
-        rec=self.call("items",note(evidence="未实测"))
-        path="items/%d"%rec["id"]
-        result=self.call(path,dict(note(),version=1),"PUT")
-        self.assertEqual(result["status"],"live")
-        self.assertEqual(self.call("stats")["pending"],0)
-        rec=self.call("items",dict(EXAMPLES[3],evidence="待验证"))
-        self.call("items/%d/review"%rec["id"],{"action":"reject","version":1})
-        self.assertEqual(self.call("stats")["pending"],0)
-        self.assertEqual(self.call("items",EXAMPLES[3])["status"],"live")
-
-    def test_batch_preview_mixed_input_and_lossless_roundtrip(self):
-        clean=note(body="  if True:\r\n      print('原始缩进、换行与中文 🍀')  \r\n")
-        text="\ufeff"+"\n".join([json.dumps(obj,ensure_ascii=False) for obj in
-                     [clean,clean,dict(EXAMPLES[3],evidence=""),note(tags=[False])]])+"\n{bad line"
-        batch={"text":text,"format":"jsonl"}
-        for preview in (True,False):
-            result=self.call("import",dict(batch,preview=preview))
-            self.assertEqual(result["counts"],dict(live=1,pending=1,duplicate=1,invalid=2))
-            self.assertEqual(result["items"][-1]["line"],5)
-            self.assertEqual(self.call("stats")["total"],0 if preview else 1)
-            self.assertEqual(self.call("stats")["pending"],0 if preview else 1)
-            with closing(connect(self.path)) as db:
-                if preview:
-                    for table in ("editions","postings","notes","sketches"):
-                        self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone()[0],0)
+    def test_file_merge_mixed_input_and_lossless_roundtrip(self):
+        batch=[EXAMPLES[0],dict(EXAMPLES[0],title="同一篇"),None,{},note(evidence="",source="")]
+        result=self.call("import",{"items":batch})
+        self.assertEqual(result["counts"],dict(live=2,duplicate=1,invalid=2))
+        self.assertEqual([r["line"] for r in result["errors"]],[3,4])
+        self.assertEqual(self.call("stats")["total"],2)
+        self.assertEqual(self.call("import",dict(items=EXAMPLES))["counts"]["live"],5)
         export=self.call("export")
-        result=json.loads(export)
-        self.assertEqual(len(result),1)
-        self.assertEqual(result[0]["body"],clean["body"].replace("\r\n","\n").strip("\n"))
-        self.assertEqual(set(result[0]),set(clean))
-        self.assertEqual(len(json.loads(self.call("export?stage=pending"))),1)
-        self.assertEqual(self.call("export?format=jsonl&category=Web"),b"")
-        self.assertEqual(json.loads(self.call("export?format=jsonl")),result[0])
-        self.call("export?format=html",expect=400)
-        duplicate=self.call("import",dict(text=export.decode(),preview=False))
-        self.assertEqual(duplicate["counts"]["duplicate"],1)
-        self.call("import",dict(text="{"),expect=400)
-        self.call("import",dict(text="[{}"),expect=400)
-        self.call("import",dict(text="[]"),expect=400)
-        self.call("import",dict(text=json.dumps([{}]*1001)),expect=400)
-        self.call("import",dict(text="[]",preview="false"),expect=400)
-        self.assertEqual(self.call("import",dict(text=SAMPLE_TEXT))["counts"]["live"],5)
+        lines=self.call("export?format=jsonl")
+        docs=json.loads(export)
+        self.assertEqual(docs,[json.loads(line) for line in lines.decode().splitlines()])
+        self.assertEqual(len(docs),7)
+        for doc in docs:
+            self.assertEqual(set(doc),{"title","tags","source","evidence","category","body","summary"})
+        self.assertEqual(self.call("import",dict(items=docs))["counts"]["duplicate"],7)
+        rev=self.call("changes")["revision"]
+        self.call("items",dict(revision=rev,confirm="清空 7"),"DELETE")
+        self.assertEqual(self.call("import",dict(items=docs))["counts"]["live"],7)
+        self.assertEqual(self.call("export"),export)
+        self.assertEqual(self.call("export?format=jsonl"),lines)
+        self.call("export?format=csv",expect=400)
+        self.call("export?stage=pending",expect=400)
+        for bad in ({"items":[]},{"items":[{}]*1001},{"text":"[]"},{"items":docs,"preview":True}):
+            self.call("import",bad,expect=400)
 
-    def test_concurrent_writes_conflict_and_deduplication(self):
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            arrivals=list(pool.map(lambda i:self.call("items",note()),range(12)))
-        self.assertEqual(sum(row["status"]=="live" for row in arrivals),1)
-        self.assertEqual(sum(row["status"]=="duplicate" for row in arrivals),11)
-        nid=arrivals[0]["id"]
-        self.assertTrue(all(row["id"]==nid for row in arrivals))
-        def edit(i):
-            data=dict(note(),title="并发修订 %d"%i,version=1)
-            return self.http_request("PUT","/api/items/%d"%nid,data,cookie=self.cookie)[0]
-        with ThreadPoolExecutor(max_workers=6) as pool:
-            statuses=list(pool.map(edit,range(8)))
-        self.assertEqual(statuses.count(200),1)
-        self.assertEqual(statuses.count(409),7)
-        self.assertEqual(self.call("stats")["total"],1)
+    def test_clear_requires_current_count_revision_admin_and_keeps_keys(self):
+        _,member=self.member()
+        writer=self.key("submit")["token"]
+        self.call("import",dict(items=EXAMPLES))
+        state=self.call("changes")
+        confirm=dict(revision=state["revision"],confirm="清空 6")
+        for opts in (dict(cookie=member),dict(token=writer)):
+            self.call("items",confirm,"DELETE",expect=403,**opts)
+        self.call("items",dict(confirm,confirm="清空"),"DELETE",expect=400)
+        first=self.call("search")["items"][-1]
+        self.call("items/%d"%first["id"],dict(version=1),"DELETE")
+        self.call("items",note(),token=writer)
+        self.assertEqual(self.call("changes")["total"],6)
+        self.call("items",confirm,"DELETE",expect=409)
+        confirm["revision"]=self.call("changes")["revision"]
+        self.assertEqual(self.call("items",confirm,"DELETE"),{"deleted":6})
+        self.assertEqual(self.call("stats")["total"],0)
+        self.assertEqual(self.call("me",token=writer)["scope"],"submit")
+        self.assertEqual(self.call("me",cookie=member)["scope"],"web")
         with closing(connect(self.path)) as db:
-            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0],"ok")
-            self.assertEqual(list(db.execute("PRAGMA foreign_key_check")),[])
+            self.assertEqual(db.execute("SELECT count(*) FROM postings").fetchone()[0],0)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+
+    def test_concurrent_same_input_and_delete(self):
+        writer=self.key("submit")["token"]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            arrivals=list(pool.map(lambda _: self.call("items", note(),token=writer),range(16)))
+        self.assertEqual(sum(r["status"]=="live" for r in arrivals),1)
+        self.assertEqual(len({r["id"] for r in arrivals}),1)
+        nid=arrivals[0]["id"]
+        def remove(_):
+            return self.http_request("DELETE","/api/items/%d"%nid,dict(version=1),cookie=self.cookie)[0]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sorted(pool.map(remove, range(4))),[200,404,404,404])
+        self.assertEqual(self.call("stats")["total"],0)

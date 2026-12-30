@@ -7,7 +7,7 @@ import shlex
 
 from stackkb.db import connect
 from stackkb.store import CHUNK
-from .common import HttpCase, note, ROOT, SAMPLE_TEXT, EXAMPLES
+from .common import HttpCase, note, ROOT, EXAMPLES
 
 
 class HarnessTests(HttpCase):
@@ -23,14 +23,15 @@ class HarnessTests(HttpCase):
         item="items/%d"%one["id"]
         self.assertEqual(self.call(item,token=read)["body"],note()["body"])
         for token in (read,submit):
-            for path in ("users","keys","export","stats","search?q=abc&stage=pending",item+"?stage=pending"):
+            for path in ("users","keys","export","stats","changes"):
                 self.call(path,token=token,expect=403)
             self.call(item,dict(note(),version=1),method="PUT",token=token,expect=403)
             self.call(item,dict(version=1),method="DELETE",token=token,expect=403)
             self.call(item+"/review",dict(action="approve",version=1),token=token,expect=403)
-            self.call("import",dict(text=SAMPLE_TEXT,preview=False),token=token,expect=403)
+            self.call("import",dict(items=EXAMPLES),token=token,expect=403)
             self.call("keys",dict(scope="submit"),token=token,expect=403)
             self.call("password",{},token=token,expect=403)
+            self.call("items",{},method="DELETE",token=token,expect=403)
         self.call("keys/%d"%readonly["id"],{},"DELETE")
         self.call(item,token=read,expect=401)
         with closing(connect(self.path)) as db:
@@ -38,7 +39,7 @@ class HarnessTests(HttpCase):
         self.call(item,token=submit,expect=401)
 
     def test_search_budget_code_and_detail_pagination(self):
-        self.call("import",dict(text=SAMPLE_TEXT,preview=False))
+        self.call("import",dict(items=EXAMPLES))
         reader=self.key()["token"]
         self.call("search",token=reader,expect=400)
         self.call("search?q=python&limit=99",token=reader,expect=400)
@@ -48,7 +49,7 @@ class HarnessTests(HttpCase):
         self.assertLess(len(json.dumps(result,ensure_ascii=False)),1100)
         self.assertEqual(set(result["items"][0]),{"id","title","summary","category","tags"})
         body="多字节汉字与 emoji ☃️🍀 需要按字符分页，逐段拼接不会出现遗漏。\n"+"这是长正文🍂\n"*700
-        nid=self.call("items",note(body=body))["id"]
+        nid=self.call("items",note(body=body),token=self.key("submit")["token"])["id"]
         offset=0
         chunks=[]
         while offset is not None:
@@ -60,12 +61,10 @@ class HarnessTests(HttpCase):
             offset=part["next"]
         self.assertEqual("".join(chunks),body.rstrip("\n"))
         self.call("items/%d?offset=999999"%nid,token=reader,expect=400)
-        pending=self.call("items",dict(EXAMPLES[0],title="待审的隐私条目",
-                         body="千万不要公开测试，只有在审核通过后才能见到 SensitiveDraftToken。",evidence=""),
-                         token=self.key("submit")["token"])
-        self.assertEqual(pending["status"],"pending")
-        self.call("items/%d"%pending["id"],token=reader,expect=404)
-        self.assertEqual(self.call("search?q=SensitiveDraftToken",token=reader)["total"],0)
+        entry=self.call("items",dict(title="简记",body="ShortRecordWord"),token=self.key("submit")["token"])
+        self.assertEqual(entry["status"],"live")
+        self.assertEqual(self.call("search?q=ShortRecordWord",token=reader)["total"],1)
+        self.assertEqual(self.call("items/%d"%entry["id"],token=reader)["body"],"ShortRecordWord")
 
     def test_single_use_claim_expiry_and_no_url_secret(self):
         key=self.key(tool="python")
@@ -90,7 +89,7 @@ class HarnessTests(HttpCase):
         self.call("pair",dict(ticket=ticket),expect=401)
 
     def test_both_generated_prompts_run_as_written(self):
-        self.call("import",dict(text=SAMPLE_TEXT,preview=False))
+        self.call("import",dict(items=EXAMPLES))
         for scope,tool in [("read","python"),("submit","python3")]:
             with self.subTest(scope=scope):
                 key=self.key(scope,tool)
@@ -126,9 +125,12 @@ class HarnessTests(HttpCase):
                     self.assertIn("权限",self.run_cli(script,"add","note.json",code=1))
                 else:
                     self.assertIn(" add note.json",key["prompt"])
-                    self.assertIn("已发布",self.run_cli(script,"add","note.json"))
+                    self.assertIn("已入库",self.run_cli(script,"add","note.json"))
                     self.assertIn("重复",self.run_cli(script,"add","note.json"))
-                    self.assertIn("待审核",self.run_cli(script,"add","-",stdin=json.dumps(
+                    fenced = "```json\n" + json.dumps(dict(title="单行摘要", body="smallbody")) + "\n```"
+                    self.assertIn("已入库",self.run_cli(script,"add","-",stdin=fenced))
+                    self.assertIn("一条",self.run_cli(script,"add","-",stdin="null",code=1))
+                    self.assertIn("已入库",self.run_cli(script,"add","-",stdin=json.dumps(
                         dict(EXAMPLES[1],body="这段总结正文只有一些新的临时想法，缺少验证记录。",evidence=""))))
                 self.call("keys/%d"%key["id"],{},"DELETE")
                 self.assertIn("已撤销",self.run_cli(script,"search","ZIP",code=1))
@@ -136,7 +138,7 @@ class HarnessTests(HttpCase):
     def test_env_mode_cli_stdin_and_error_handling(self):
         token=self.key()["token"]
         env={"KD_URL":self.url,"KD_TOKEN":token}
-        self.call("import",dict(text=SAMPLE_TEXT,preview=False))
+        self.call("import",dict(items=EXAMPLES))
         text="Traceback (most recent call last):\n"+" "*540+"\nJSONDecodeError: Expecting value: line 1 column 1 (char 0)"
         result=self.run_cli(str(ROOT/"kb.py"),"search","--file","-",stdin=text,env=env)
         self.assertIn("JSONDecodeError",result.splitlines()[0])

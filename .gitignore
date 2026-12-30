@@ -18,6 +18,8 @@ exports/
 
 # Credentials, model configuration and project-local Harness pairing
 config.txt
+pass.txt
+.pass-*.tmp
 .env
 .env.*
 .ctf-kd/

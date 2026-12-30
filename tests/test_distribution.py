@@ -25,7 +25,8 @@ class DistributionTests(unittest.TestCase):
                 with closing(connect(db_file)) as db:
                     users = [tuple(r) for r in db.execute("SELECT name,admin FROM users")]
                     self.assertEqual(users, [("admin", 1)])
-                    for table in ("notes", "editions", "stars", "postings", "sketches", "keys", "sessions"):
+                    self.assertFalse(db.execute("SELECT name FROM sqlite_master WHERE name IN ('stars','editions','sketches')").fetchall())
+                    for table in ("notes", "postings", "keys", "sessions"):
                         self.assertEqual(db.execute("SELECT count(*) FROM " + table).fetchone()[0], 0)
             self.assertNotEqual(*passwords)
 
@@ -56,7 +57,11 @@ class EmptyServiceTests(HttpCase):
         self.assertEqual(self.call("stats")["total"], 0)
         self.assertEqual(self.call("export?format=json").strip(), b"[]")
         self.assertEqual(self.call("export?format=jsonl"), b"")
-        for path in ("/examples.json", "/tests/fixtures.json", "/config.txt", "/.git/config"):
+        for path in ("/examples.json", "/tests/fixtures.json", "/config.txt", "/pass.txt", "/data/pass.txt", "/.git/config"):
             self.assertEqual(self.http_request("GET", path)[0], 404)
         self.assertNotIn(b"/examples.json", self.http_request("GET", "/tools.js")[1])
-        self.assertNotIn(b"data-samples", self.http_request("GET", "/notes.js")[1])
+        for asset in ("/", "/notes.js", "/app.js", "/tools.js", "/kb.py"):
+            text = self.http_request("GET", asset)[1].decode("utf-8")
+            for word in ("data-samples", "审核", "预检", "新建知识", "编辑知识", "editNote",
+                         "填入空白模板", "import-text", "pending", "review", "starred"):
+                self.assertNotIn(word, text, (asset, word))

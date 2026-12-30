@@ -14,7 +14,7 @@ def runtime():
     # Never walk the working tree: live data, profiles and tests are not assets.
     files = {
         "server.py", "kb.py", "stackkb/__init__.py", "stackkb/assets.py",
-        "stackkb/auth.py", "stackkb/audit.py", "stackkb/bridge.py", "stackkb/db.py",
+        "stackkb/auth.py", "stackkb/records.py", "stackkb/bridge.py", "stackkb/db.py",
         "stackkb/search.py", "stackkb/store.py", "stackkb/web.py",
         "static/index.html", "static/app.js", "static/notes.js", "static/tools.js",
         "static/style.css", "static/mark.svg", "static/sheets.svg",

@@ -61,7 +61,8 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
     request_queue_size = 64
 
-    def __init__(self, address, path, context=None):
+    def __init__(self, address, path, context=None, pass_file=None):
+        self.pass_file = pass_file
         self.path = path
         self.context = context
         self.throttle = Throttle()
@@ -231,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
                         store.export_into(db, actor, params, output)
                     fmt = params.get("format", "json")
                     self.respond(200, "application/octet-stream", output.tell(),
-                                 filename="ctf-kd." + fmt)
+                                 filename=time.strftime("ctf-kd-%Y%m%d-%H%M%S.") + fmt)
                     output.seek(0)
                     shutil.copyfileobj(output, self.wfile)
                 return
@@ -250,7 +251,7 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("DELETE FROM sessions WHERE digest=?", (auth.digest(sid),))
                         result = {"ok": True}
                     else:
-                        result = route(db, actor, method, path, params, data)
+                        result = route(db, actor, method, path, params, data, self.server.pass_file)
                     if key in (("POST", "/api/logout"), ("POST", "/api/password")):
                         cookie = ""
         self.json_response(result, cookie=cookie)
@@ -294,37 +295,32 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = run
 
 
-def route(db, actor, method, path, params, data):
+def route(db, actor, method, path, params, data, pass_file=None):
     key = method, path
-    note = re.fullmatch(r"/api/items/([1-9][0-9]{0,14})(?:/(star|review))?", path)
+    note = re.fullmatch(r"/api/items/([1-9][0-9]{0,14})", path)
     if key == ("GET", "/api/me"):
         return actor
     if key == ("GET", "/api/search"):
         return store.listing(db, actor, params)
-    if note and not note[2] and method == "GET":
+    if note and method == "GET":
         return store.detail(db, actor, int(note[1]), params)
     if key == ("POST", "/api/items"):
         return store.write(db, actor, data)
     # Explicit allow-list above: even an admin's token is not a browser session.
     if actor["scope"] != "web":
         raise Problem(auth.DENIED, 403)
-    if note:
-        nid = int(note[1])
-        if not note[2] and method == "PUT":
-            version = data.pop("version", None)
-            return store.write(db, actor, data, nid, version)
-        if not note[2] and method == "DELETE":
-            return store.delete(db, actor, nid, data.get("version"))
-        if note[2] == "star" and method == "POST":
-            return store.star(db, actor, nid, data.get("starred"))
-        if note[2] == "review" and method == "POST":
-            return store.review(db, actor, nid, data)
+    if note and method == "DELETE":
+        return store.delete(db, actor, int(note[1]), data.get("version"))
+    if key == ("DELETE", "/api/items"):
+        return store.clear(db, actor, data)
+    if key == ("GET", "/api/changes"):
+        return store.revision(db)
     if key == ("GET", "/api/stats"):
         return store.stats(db, actor)
     if key == ("POST", "/api/import"):
         return store.import_batch(db, actor, data)
     if key == ("POST", "/api/password"):
-        return auth.change_password(db, actor, data)
+        return auth.change_password(db, actor, data, pass_file)
     if key == ("GET", "/api/keys"):
         return {"items": auth.list_keys(db, actor)}
     if key == ("POST", "/api/keys"):

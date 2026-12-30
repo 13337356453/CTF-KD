@@ -140,19 +140,18 @@ def query_terms(text):
     return terms, set(raw), concepts
 
 
-def match(db, query, stage, concise=False, subset=None):
-    """Return {edition id: relevance}. All SQL parameters stay bound, even code."""
+def match(db, query, concise=False, subset=None):
+    """Return {note id: relevance}. All SQL parameters stay bound, even code."""
     if not isinstance(query, str) or len(query) > MAX_QUERY:
         raise Problem("搜索词最多 %d 个字符。" % MAX_QUERY)
     phrase = norm(query)
     if not phrase:
         return None
     # The optional subquery is built from fixed clauses in store.filters.
-    # Use the same visible editions for candidate selection and scoring.
     if subset is None:
-        scope, bound = "e.stage=?", (stage,)
+        scope, bound = "1", ()
     else:
-        scope, bound = "e.rid IN (" + subset[0] + ")", subset[1]
+        scope, bound = "e.id IN (" + subset[0] + ")", subset[1]
     terms, original, concepts = query_terms(query)
     scores = {}
     covered = Counter()
@@ -163,16 +162,14 @@ def match(db, query, stage, concise=False, subset=None):
     df = {}
     if terms:
         marks = ",".join("?" for _ in terms)
-        # Keep the index-only path when the published set is the whole DB.
-        all_live = (stage == "live" and subset is None and
-                    not db.execute("SELECT 1 FROM editions WHERE stage='pending' LIMIT 1").fetchone())
-        if all_live:
-            n = db.execute("SELECT count(*) FROM editions").fetchone()[0]
+        # A full-library query only needs the term index until re-ranking.
+        if subset is None:
+            n = db.execute("SELECT count(*) FROM notes").fetchone()[0]
             df = dict(db.execute("SELECT term,count(*) FROM postings WHERE term IN (" +
                                  marks + ") GROUP BY term", tuple(terms)))
         else:
-            n = db.execute("SELECT count(*) FROM editions e WHERE " + scope, bound).fetchone()[0]
-            df = dict(db.execute("SELECT p.term,count(*) FROM postings p CROSS JOIN editions e ON e.rid=p.rid "
+            n = db.execute("SELECT count(*) FROM notes e WHERE " + scope, bound).fetchone()[0]
+            df = dict(db.execute("SELECT p.term,count(*) FROM postings p CROSS JOIN notes e ON e.id=p.rid "
                                  "WHERE p.term IN (" + marks + ") AND " + scope + " GROUP BY p.term",
                                  tuple(terms) + bound))
         # If an explicit term already identifies a small set, an expanded
@@ -200,14 +197,12 @@ def match(db, query, stage, concise=False, subset=None):
             args.extend([word, round(value * idf, 4), int(direct), int(useful), anchor, concept, int(specific)])
         values = ",".join("(?,?,?,?,?,?,?)" for _ in terms)
         coverage = "count(DISTINCT q.concept)" if concepts else "0"
-        # SQLite may otherwise walk *every* edition for each input word
-        # before looking up its postings. Fix the loop order: short query,
-        # matching postings, then the corresponding edition row by rowid.
+        # For a subset, restrict the postings directly by its note IDs.
+        post_scope = "1" if subset is None else "p.rid IN (" + subset[0] + ")"
         sql = """WITH q(term,w,is_main,useful,anchor,concept,specific) AS (VALUES %s)
                  SELECT p.rid,sum(p.weight*q.w),sum(q.is_main),max(q.anchor*p.weight)*max(q.specific),%s
                  FROM q CROSS JOIN postings p ON p.term=q.term
-                 CROSS JOIN editions e ON e.rid=p.rid
-                 WHERE %s GROUP BY p.rid HAVING max(q.useful)>0""" % (values, coverage, scope)
+                 WHERE %s GROUP BY p.rid HAVING max(q.useful)>0""" % (values, coverage, post_scope)
         for rid, score, hits, anchor, families in db.execute(sql, tuple(args) + bound):
             scores[rid] = score
             covered[rid] = max(hits, families)
@@ -215,7 +210,7 @@ def match(db, query, stage, concise=False, subset=None):
     # A literal not present as a whole term (partial identifier, punctuation, etc.)
     # still works. Avoid a corpus scan for common queries that hit the index.
     if not scores or not any(word in df and terms.get(word, 0) >= .4 for word in original):
-        for r in db.execute("SELECT e.rid FROM editions e WHERE " + scope + " AND instr(e.flat,?)>0",
+        for r in db.execute("SELECT e.id FROM notes e WHERE " + scope + " AND instr(e.flat,?)>0",
                             bound + (phrase,)):
             scores[r[0]] = scores.get(r[0], 0) + 20
             exact.add(r[0])
@@ -228,7 +223,7 @@ def match(db, query, stage, concise=False, subset=None):
     top = sorted(scores, key=scores.get, reverse=True)[:180]
     marks = ",".join("?" for _ in top)
     for rid, title, flat in db.execute(
-            "SELECT rid,title_key,flat FROM editions WHERE rid IN (" + marks + ")", top):
+            "SELECT id,title_key,flat FROM notes WHERE id IN (" + marks + ")", top):
         if phrase in flat:
             exact.add(rid)
         if title == phrase:
