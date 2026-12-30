@@ -1,0 +1,80 @@
+[
+  {
+    "title": "UnicodeDecodeError：区分文本编码与二进制数据",
+    "summary": "先检查文件头和报错偏移，再选解码方式。UTF-8 带 BOM 时可使用 utf-8-sig，二进制数据保留为 bytes。",
+    "category": "环境",
+    "tags": [
+      "Python",
+      "编码",
+      "UTF-8"
+    ],
+    "body": "## 适用现象\n出现 `UnicodeDecodeError: 'utf-8' codec can't decode byte`，或读入首列时多出一个不可见字符。\n\n## 检查方法\n1. 用二进制模式读取，查看前几个字节和异常的 start 偏移。\n2. 文件以 ef bb bf 开头时，用 utf-8-sig 去掉文本开头的 BOM。\n3. 不要直接使用 errors='ignore'，它会丢字节。\n\n```python\nraw = bytes.fromhex('ef bb bf e4 b8 ad')\nprint(raw.decode('utf-8-sig'))\n```",
+    "source": "内置示例 · Python codecs",
+    "evidence": "输入 ef bb bf e4 b8 ad，按 utf-8-sig 解码后只得到“中”。"
+  },
+  {
+    "title": "在 Python 中按偏移读取大小端整数",
+    "summary": "解析文件头前明确字节序与字段宽度。struct.unpack_from 可直接从原始缓冲区按偏移读取，无需切片。",
+    "category": "Reverse",
+    "tags": [
+      "Python",
+      "struct",
+      "字节序"
+    ],
+    "body": "## 固定宽度字段\n`<I` 表示小端无符号 32 位整数，`>I` 表示大端。读取前先判断长度是否足够。\n\n```python\nimport struct\nbuf = bytes.fromhex('aa 01 00 00 00')\nif len(buf) >= 5:\n    print(struct.unpack_from('<I', buf, 1)[0])\n    print(struct.unpack_from('>I', buf, 1)[0])\n```\n\n如果看到 `struct.error: unpack requires a buffer of 4 bytes`，检查传给 unpack 的切片长度是否正好是 4。",
+    "source": "内置示例 · Python struct",
+    "evidence": "对 aa 01 00 00 00 从偏移 1 读取，结果依次为 1 和 16777216。"
+  },
+  {
+    "title": "ZIP 文件名乱码：先判断元数据编码",
+    "summary": "ZIP 的 UTF-8 标志位和历史编码会影响文件名显示。先查看归档目录，不要直接覆盖原文件。",
+    "category": "Misc",
+    "tags": [
+      "ZIP",
+      "乱码",
+      "文件名"
+    ],
+    "body": "## 判断依据\nZIP 的通用标志位 bit 11 表示文件名使用 UTF-8。若未置位，部分旧归档由本地编码写入。\n\n```python\nfrom zipfile import ZipFile\nwith ZipFile('sample.zip') as archive:\n    for info in archive.infolist():\n        print(info.filename, bool(info.flag_bits & 0x800))\n```\n\n对明确使用 GBK、却被按 CP437 显示的文件名，可在内存中试用 `name.encode('cp437').decode('gbk')`，保留原始名称作对照。",
+    "source": "内置示例 · Python zipfile",
+    "evidence": "标志值 2048 时 bit 11 为 True；中文名“测试”按 GBK 字节经 CP437 往返后能还原。"
+  },
+  {
+    "title": "统一日志里的秒级与毫秒级时间戳",
+    "summary": "对齐多份日志时先确认单位和时区，再转为带 UTC 偏移的 ISO 时间，避免本机时区造成偏差。",
+    "category": "Forensics",
+    "tags": [
+      "日志",
+      "时间戳",
+      "UTC"
+    ],
+    "body": "## 时间线整理\n先查字段定义；10 位和 13 位只能作为现代 Unix 时间戳的单位线索。\n\n```python\nfrom datetime import datetime, timezone\nmilliseconds = 1700000000000\ndt = datetime.fromtimestamp(milliseconds / 1000, tz=timezone.utc)\nprint(dt.isoformat())\n```\n\n保留原始数字和转换后的时间两列。不要把不带时区的本地时间直接与 UTC 字符串混排。",
+    "source": "内置示例 · Python datetime",
+    "evidence": "1700000000000 毫秒转换得到 2023-11-14T22:13:20+00:00。"
+  },
+  {
+    "title": "JSONDecodeError：定位响应中的首个非法字符",
+    "summary": "Expecting value 不一定是 JSON 语法问题。先检查空响应、HTML 提示页和 BOM，再用行列号缩小范围。",
+    "category": "Web",
+    "tags": [
+      "JSON",
+      "Python",
+      "报错"
+    ],
+    "body": "## 现象\n`json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)`\n\n## 排查顺序\n1. 查看响应状态、Content-Type 与正文长度。\n2. 检查是否为空，或实际返回 HTML。\n3. 打印异常位置附近的少量字符，不输出整份响应。\n\n```python\nimport json\ntext = '<html>'\ntry:\n    json.loads(text)\nexcept json.JSONDecodeError as exc:\n    print(exc.lineno, exc.colno, repr(text[exc.pos:exc.pos+16]))\n```",
+    "source": "内置示例 · Python json",
+    "evidence": "输入 <html>，捕获 JSONDecodeError，行号和列号均为 1。"
+  },
+  {
+    "title": "Windows 与 Linux 的换行符差异",
+    "summary": "按行处理文本时识别 CRLF 与 LF。只比较文本可用 splitlines()；按字节核对长度时保留原始换行。",
+    "category": "环境",
+    "tags": [
+      "CRLF",
+      "Linux",
+      "Windows"
+    ],
+    "body": "## 症状\n同一份文本在两台机器上行数一致，字节长度却不同。只按 LF 分隔时行尾可能多一个 CR。\n\n```python\ndata = b'first\\r\\nsecond\\n'\nprint(data.splitlines())\nprint(len(data))\n```\n\n仅在确认是文本后再统一换行，保持二进制附件原样。",
+    "source": "内置示例 · Python bytes.splitlines",
+    "evidence": "混合换行的输入共 14 字节，splitlines() 返回 first 和 second 两行。"
+  }
+]

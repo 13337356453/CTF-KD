@@ -1,0 +1,44 @@
+# Local state, exported notes and backups
+data/
+recovered/
+practice-data/
+backup/
+backups/
+exports/
+*.db
+*.db-*
+*.sqlite*
+*.json
+!tests/fixtures.json
+*.jsonl
+*.ndjson
+*.log
+*.bak
+*.private
+
+# Credentials, model configuration and project-local Harness pairing
+config.txt
+.env
+.env.*
+.ctf-kd/
+.dsh/
+.codex/
+AGENTS.md
+kd_????????.py
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+
+# Generated distributions and local development files
+release/
+*.zip
+*.pyz
+__pycache__/
+*.py[cod]
+.venv/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
