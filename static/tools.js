@@ -195,9 +195,9 @@ async function* readRecords(file) {
     for(const line of lines) {
       number++;
       if(!line.trim()) continue;
-      let value;
-      try { value=JSON.parse(line); } catch (_) { value=null; }
-      yield [number,value];
+      let value, parseError="";
+      try { value=JSON.parse(line); } catch (error) { parseError="JSON 语法错误："+error.message; }
+      yield [number,value,parseError];
     }
   }
 }
@@ -220,7 +220,12 @@ async function mergeFile(file,progress) {
     items=[];lines=[];bytes=0;
   }
   try {
-    for await (const [line,value] of readRecords(file)) {
+    for await (const [line,value,parseError] of readRecords(file)) {
+      if(parseError) {
+        counts.invalid++;done++;
+        if(errors.length<50) errors.push({line,message:parseError});
+        continue;
+      }
       const size=encoder.encode(JSON.stringify(value)).length+1;
       if(size>512*1024) throw Error("第 "+line+" 条记录过大。");
       if(items.length>=250||bytes+size>4*1024*1024) await send();
@@ -242,7 +247,7 @@ function importReport(node,result) {
       <div><strong>${counts.invalid}</strong>格式错误</div></div>
     ${added?`<p class="hint">已保存 ${added} 条补充验证记录。</p>`:""}
     ${rows.length?table(["文件序号","跳过原因"],rows,""):""}
-    <div class="report-bottom"><span class="hint">${counts.invalid>50?"仅显示前 50 条错误。":"原有知识未被覆盖。"}</span>
+    <div class="report-bottom"><span class="hint">${counts.invalid>50?"仅显示前 50 条错误。":"正文与归属未被覆盖。"}</span>
       <button class="btn" id="go-home">查看知识库</button></div>`;
   node.hidden=false;
   $("#go-home").onclick=()=>go("library");
@@ -291,7 +296,7 @@ function transferPage() {
         <label class="dropzone" id="dropzone">
           <input type="file" id="file" accept=".jsonl,.ndjson,.json">
           ${icon("upload",25)}<strong id="file-name">选择文件，或拖放到这里</strong>
-          <span>JSONL / JSON · 跳过重复正文，合并补充记录</span>
+          <span>JSONL / JSON · 跳过重复正文，合并补充记录并升级验证</span>
         </label>
         <button type="button" class="btn" id="merge" disabled>${icon("upload",17)}合并导入</button>
         <p class="hint" id="progress" aria-live="polite"></p><p class="form-error" id="import-error" hidden></p>

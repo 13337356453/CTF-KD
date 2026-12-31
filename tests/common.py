@@ -53,7 +53,7 @@ class HttpCase(unittest.TestCase):
 
     def setUp(self):
         with closing(connect(self.path)) as db:
-            for name in ("notes", "sessions", "keys"):
+            for name in ("notes", "sessions", "keys", "retrievals"):
                 db.execute("DELETE FROM " + name)
             db.execute("DELETE FROM users WHERE admin=0")
             self.assertEqual(db.execute("SELECT count(*) FROM postings").fetchone()[0], 0)

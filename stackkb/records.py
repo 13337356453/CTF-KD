@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from urllib.parse import urlsplit
 
 from .bridge import TEMPLATE
 from .db import Problem
@@ -10,8 +11,15 @@ from .search import norm
 
 FIELDS = ("title", "summary", "body", "category", "tags", "source", "evidence")
 CATEGORIES = ("Web", "Pwn", "Reverse", "Crypto", "Misc", "Forensics", "AWDP", "综合", "环境", "通用")
+VALIDATION_RANK = {
+    "hypothesis": 0,
+    "external_writeup": 1,
+    "authoritative_doc": 2,
+    "local_reproduced": 3,
+    "platform_accepted": 4,
+}
 LIMITS = {"title": 100, "summary": 240, "body": 32768, "category": 24, "source": 200,
-          "evidence": 600, "tag": 32}
+          "evidence": 600, "tag": 32, "answer_contract": 300, "url": 500}
 CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\u202a-\u202e\u2066-\u2069]")
 SECRET = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|"
@@ -76,6 +84,14 @@ def quality_warnings(record):
             warnings.append("缺少段落：" + "、".join(missing) + "。")
         if empty:
             warnings.append("段落未填写：" + "、".join(empty) + "。")
+        validation = record.get("validation") or {}
+        status = validation.get("status")
+        if not status:
+            warnings.append("未声明验证级别，使用前请复核。")
+        elif status == "external_writeup":
+            warnings.append("外部题解尚未本地复现，不能视为已验证结论。")
+        elif status == "hypothesis":
+            warnings.append("内容仍为假设，不能视为已验证结论。")
     if not has_evidence(record["evidence"]):
         warnings.append("未提供有效的验证记录，使用前请复核。")
     return warnings
@@ -95,10 +111,39 @@ def clean(text, field):
     return value
 
 
+def normalize_validation(value):
+    if value in (None, ""):
+        return {}
+    if not isinstance(value, dict):
+        raise Problem("validation 必须是对象。", 422)
+    unknown = set(value) - {"status", "answer_contract", "url"}
+    if unknown:
+        raise Problem("validation 含未知字段：" + "、".join(sorted(unknown)), 422)
+    status = value.get("status")
+    if not isinstance(status, str) or status not in VALIDATION_RANK:
+        raise Problem("validation.status 请选择：" + "、".join(VALIDATION_RANK), 422)
+    result = {"status": status}
+    contract = clean(value.get("answer_contract", ""), "answer_contract")
+    url = clean(value.get("url", ""), "url")
+    if contract:
+        result["answer_contract"] = contract
+    if url:
+        parsed = urlsplit(url)
+        if (not re.fullmatch(r"https?://[^\s]+", url) or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None):
+            raise Problem("validation.url 应为不含凭据的 HTTP(S) 来源地址。", 422)
+        result["url"] = url
+    if status == "platform_accepted" and not contract:
+        raise Problem("平台接受级知识必须填写 answer_contract，且不得包含 Flag 或凭据。", 422)
+    if status in ("authoritative_doc", "external_writeup") and not url:
+        raise Problem("文档或外部题解必须填写 validation.url。", 422)
+    return result
+
+
 def normalize(record):
     if not isinstance(record, dict):
         raise Problem("每条知识必须是 JSON 对象。", 422)
-    unknown = set(record) - set(FIELDS)
+    unknown = set(record) - set(FIELDS) - {"validation"}
     if unknown:
         raise Problem("未知字段：" + "、".join(sorted(unknown))[:100], 422)
     result = {k: clean(record.get(k, ""), k) for k in FIELDS if k != "tags"}
@@ -130,7 +175,9 @@ def normalize(record):
     if len(tags) > 10:
         raise Problem("每条知识最多 10 个标签。", 422)
     result["tags"] = list(tags.values())
-    combined = "\n".join(" ".join(v) if k == "tags" else v for k, v in result.items())
+    result["validation"] = normalize_validation(record.get("validation"))
+    combined = "\n".join(json.dumps(v, ensure_ascii=False) if k in ("tags", "validation") else v
+                         for k, v in result.items())
     if SECRET.search(combined):
         raise Problem("检测到疑似完整凭据、私钥或 Flag，请先脱敏再提交。", 422)
     return result

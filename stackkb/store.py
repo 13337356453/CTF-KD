@@ -1,11 +1,13 @@
-"""Append-only AI summaries, scoped reads and portable knowledge files."""
+"""AI summaries, validation upgrades, scoped reads and portable knowledge files."""
+import hashlib
 import json
 import re
 from collections import Counter
+from contextlib import closing
 
 from . import diversity, records, search
 from .auth import DENIED
-from .db import Problem, now
+from .db import Problem, connect, now, transaction
 
 PAGE = 12
 CHUNK = 1400
@@ -22,7 +24,16 @@ def compact(value):
 def unpack(row):
     data = {k: row[k] for k in records.FIELDS}
     data["tags"] = json.loads(data["tags"])
+    if row["validation"]:
+        data["validation"] = json.loads(row["validation"])
     return data
+
+
+def _validation(record):
+    if not isinstance(record, dict):
+        record = dict(record)
+    value = record.get("validation")
+    return json.loads(value) if isinstance(value, str) and value else value or {}
 
 
 def _observations(db, nid, actor=None):
@@ -99,13 +110,24 @@ def _insert(db, actor, data, feedback=False):
     signature = records.fingerprint(record)
     row = db.execute("SELECT * FROM notes WHERE fingerprint=?", (signature,)).fetchone()
     existing = []
+    validation_changed = validation_conflict = False
     if row:
         nid = row["id"]
         if records.has_evidence(record["evidence"]):
             additions.insert(0, dict(source=record["source"], evidence=record["evidence"]))
-        # A duplicate can only contribute separate observations. Its title,
-        # body, authorship and other metadata must never replace the original.
-        record = unpack(row)
+        incoming = record["validation"]
+        original = unpack(row)
+        current = _validation(original)
+        incoming_rank = records.VALIDATION_RANK.get(incoming.get("status"), -1)
+        current_rank = records.VALIDATION_RANK.get(current.get("status"), -1)
+        fills_gap = incoming != current and any(
+            incoming.get(key) and not current.get(key) for key in ("answer_contract", "url"))
+        if incoming and (incoming_rank > current_rank or incoming_rank == current_rank and fills_gap):
+            validation_changed = True
+            record = dict(original, validation=incoming)
+        else:
+            validation_conflict = bool(incoming and incoming != current)
+            record = original
         existing = _observations(db, nid)
     by_text = {item["evidence"]: item for item in existing}
     for item in additions:
@@ -116,32 +138,42 @@ def _insert(db, actor, data, feedback=False):
     observations = list(by_text.values())
     added = observations[len(existing):]
     if row:
-        if added:
+        if validation_changed:
+            db.execute("UPDATE notes SET validation=?,updated=? WHERE id=?",
+                       (compact(record["validation"]), now(), nid))
+        if added or validation_changed:
             _reindex(db, nid, record, observations)
     else:
         words, flat = search.build(record, observations)
         values = dict(record, owner=actor["id"], ts=now(), tags=compact(record["tags"]),
+                      validation=compact(record["validation"]) if record["validation"] else "",
                       fingerprint=signature, title_key=search.norm(record["title"]), flat=flat)
         nid = db.execute("""INSERT INTO notes(owner,created,updated,title,summary,body,category,
-                         tags,source,evidence,fingerprint,title_key,flat)
+                         tags,source,evidence,validation,fingerprint,title_key,flat)
                          VALUES(:owner,:ts,:ts,:title,:summary,:body,:category,:tags,:source,
-                                :evidence,:fingerprint,:title_key,:flat)""", values).lastrowid
+                                :evidence,:validation,:fingerprint,:title_key,:flat)""", values).lastrowid
         _store_index(db, nid, words)
     result = dict(status="duplicate" if row else "live", id=nid)
     if added:
         db.executemany("INSERT INTO observations(note,author,created,source,evidence) VALUES(?,?,?,?,?)",
                        ((nid, actor["id"], now(), item["source"], item["evidence"]) for item in added))
         result["observations_added"] = len(added)
+    if validation_changed:
+        result["validation_updated"] = True
     if feedback:
         result["warnings"] = _warnings(record, observations)
+        if validation_conflict:
+            result["warnings"].append("已有验证级别或答案契约不同，未覆盖原记录，请人工复核。")
         if not row:
             result["similar"] = _similar(db, nid, record["title"])
     return result
 
 
 def _warnings(record, observations):
+    record = dict(record)
+    record["validation"] = _validation(record)
     if observations and not records.has_evidence(record["evidence"]):
-        record = dict(record, evidence=observations[0]["evidence"])
+        record["evidence"] = observations[0]["evidence"]
     return records.quality_warnings(record)
 
 
@@ -182,12 +214,44 @@ def remove_observation(db, actor, nid, oid, version):
     return {"ok": True}
 
 
+def audit_retrieval(db, actor, action, query="", results=0, nid=None, run_id=""):
+    if actor["scope"] not in ("read", "submit"):
+        return
+    if action not in ("search", "show", "evidence"):
+        raise ValueError("invalid retrieval action")
+    run_id = run_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", run_id or "") else ""
+    digest = hashlib.sha256(query.encode("utf-8")).hexdigest() if query else ""
+    values = (actor["id"], now(), action, nid, digest, len(query), results, run_id)
+    statement = """INSERT INTO retrievals(actor,created,action,note,query_hash,query_chars,results,run_id)
+                VALUES(?,?,?,?,?,?,?,?)"""
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    if not path:
+        db.execute(statement, values)
+        return
+    # A GET holds a read transaction. Use an independent short write connection
+    # so audit inserts never try to upgrade that transaction or block readers.
+    with closing(connect(path)) as audit_db, transaction(audit_db):
+        audit_db.execute(statement, values)
+
+
+def retrieval_history(db, actor, params):
+    if not actor["admin"]:
+        raise Problem(DENIED, 403)
+    if set(params) - {"limit"}:
+        raise Problem("不支持的审计参数。")
+    limit = integer(params.get("limit", 100), "limit", 1, 500)
+    rows = db.execute("""SELECT id,created,action,note,query_hash,query_chars,results,run_id
+                     FROM retrievals ORDER BY id DESC LIMIT ?""", (limit,))
+    return {"items": [dict(row) for row in rows]}
+
+
 def revision(db):
-    # New observations invalidate open delete/clear confirmations, too.
-    count, last, extra, observation = db.execute(
+    # Observations and validation upgrades invalidate open delete/clear confirmations, too.
+    count, last, extra, observation, versions = db.execute(
         "SELECT (SELECT count(*) FROM notes),coalesce((SELECT max(id) FROM notes),0),"
-        "(SELECT count(*) FROM observations),coalesce((SELECT max(id) FROM observations),0)").fetchone()
-    return {"total": count, "revision": "%d:%d:%d:%d" % (count, last, extra, observation)}
+        "(SELECT count(*) FROM observations),coalesce((SELECT max(id) FROM observations),0),"
+        "coalesce((SELECT sum(version) FROM notes),0)").fetchone()
+    return {"total": count, "revision": "%d:%d:%d:%d:%d" % (count, last, extra, observation, versions)}
 
 
 def clear(db, actor, data):
@@ -272,6 +336,10 @@ META = """SELECT e.id,e.title,e.summary,e.category,e.tags,e.updated,e.created,e.
 def public_info(row, actor):
     data = dict(row)
     data["tags"] = json.loads(data["tags"])
+    if "validation" in data:
+        data["validation"] = _validation(data)
+        if not data["validation"]:
+            data.pop("validation")
     owner = data.pop("owner")
     data["deletable"] = bool(actor["admin"] or actor["id"] == owner)
     return data
@@ -328,21 +396,25 @@ def listing(db, actor, params):
 
 def detail(db, actor, nid, params):
     if params == {"part": "evidence"}:
-        row = db.execute("SELECT id,title,source,evidence FROM notes WHERE id=?", (nid,)).fetchone()
+        row = db.execute("SELECT id,title,source,evidence,validation FROM notes WHERE id=?", (nid,)).fetchone()
         if not row:
             raise Problem("知识不存在。", 404)
-        return dict(row, observations=_observations(db, nid, actor))
+        result = dict(row, observations=_observations(db, nid, actor))
+        result["validation"] = _validation(result)
+        if not result["validation"]:
+            result.pop("validation")
+        return result
     if set(params) - {"offset"}:
         raise Problem("不支持的详情参数。")
     if actor["scope"] == "web":
-        row = db.execute(META + ",e.source,e.evidence,e.body" + FROM + "WHERE e.id=?",
+        row = db.execute(META + ",e.source,e.evidence,e.validation,e.body" + FROM + "WHERE e.id=?",
                          (nid,)).fetchone()
         if not row:
             raise Problem("知识不存在。", 404)
         observations = _observations(db, nid, actor)
         return dict(public_info(row, actor), observations=observations,
                     warnings=_warnings(row, observations))
-    row = db.execute("SELECT title,body,source,evidence FROM notes WHERE id=?", (nid,)).fetchone()
+    row = db.execute("SELECT title,body,source,evidence,validation FROM notes WHERE id=?", (nid,)).fetchone()
     if not row:
         raise Problem("知识不存在。", 404)
     length = len(row["body"])
@@ -354,6 +426,9 @@ def detail(db, actor, nid, params):
         observations = _observations(db, nid)
         result.update(source=row["source"], evidence=row["evidence"],
                       observation_count=len(observations), warnings=_warnings(row, observations))
+        validation = _validation(row)
+        if validation:
+            result["validation"] = validation
     return result
 
 
@@ -386,7 +461,7 @@ def export_into(db, actor, params, file):
     if set(params) - {"format"} or fmt not in ("json", "jsonl"):
         raise Problem("整库导出格式应为 JSON 或 JSONL。")
     # Stable order, no internal IDs, user names, login data or token fields.
-    fields = ",".join(records.FIELDS)
+    fields = ",".join(records.FIELDS) + ",validation"
     rows = db.execute("SELECT id," + fields + " FROM notes ORDER BY id")
     # Stream both tables in note order, without a query per exported row.
     extra = iter(db.execute("SELECT note,source,evidence FROM observations ORDER BY note,id"))

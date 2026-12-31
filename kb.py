@@ -32,6 +32,8 @@ def request(base, path, token=None, data=None):
     cls = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     conn = cls(url.hostname, url.port, timeout=15)
     headers = {"Accept": "application/json"}
+    if os.environ.get("KD_RUN_ID"):
+        headers["X-KD-Run"] = os.environ["KD_RUN_ID"]
     if token:
         headers["Authorization"] = "Bearer " + token
     body = None
@@ -168,6 +170,20 @@ def show_results(result):
 
 
 def show_proof(record):
+    labels = {
+        "platform_accepted": "平台接受",
+        "local_reproduced": "本地复现",
+        "authoritative_doc": "权威文档",
+        "external_writeup": "外部题解（未复现）",
+        "hypothesis": "假设（未验证）",
+    }
+    validation = record.get("validation") or {}
+    if validation.get("status"):
+        print("验证级别：" + labels.get(validation["status"], validation["status"]))
+    if validation.get("answer_contract"):
+        print("答案契约：" + validation["answer_contract"])
+    if validation.get("url"):
+        print("验证来源：" + validation["url"])
     if record.get("source"):
         print("来源：" + record["source"])
     if record.get("evidence"):

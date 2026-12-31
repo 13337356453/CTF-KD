@@ -149,10 +149,12 @@ class ExistingDatabaseTests(unittest.TestCase):
                 nid = store.write(db, bot, note())["id"]
                 db.execute("DROP INDEX note_title_compact")
                 db.execute("DROP TABLE observations")
+                db.execute("ALTER TABLE notes DROP COLUMN validation")
             initialize(path)
             with closing(connect(path)) as db, transaction(db):
                 self.assertIsNotNone(db.execute("SELECT 1 FROM sqlite_master "
                                                 "WHERE name='note_title_compact'").fetchone())
+                self.assertIn("validation", {row[1] for row in db.execute("PRAGMA table_info(notes)")})
                 self.assertEqual(store.write(db, bot, note(evidence="复核表头"))["id"], nid)
             initialize(path)
             snapshot(path, copy)

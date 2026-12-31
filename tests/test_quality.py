@@ -15,7 +15,8 @@ OBSERVATION = "预览三页表格，每页均显示标题行。"
 
 
 def note(body, evidence=""):
-    return records.normalize(dict(title="表格跨页打印", body=body, evidence=evidence))
+    return records.normalize(dict(title="表格跨页打印", body=body, evidence=evidence,
+                                  validation={"status": "local_reproduced"}))
 
 
 class QualityTests(unittest.TestCase):

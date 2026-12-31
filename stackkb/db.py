@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS notes(
     tags TEXT NOT NULL,
     source TEXT NOT NULL,
     evidence TEXT NOT NULL,
+    validation TEXT NOT NULL DEFAULT '',
     fingerprint TEXT UNIQUE NOT NULL,
     title_key TEXT NOT NULL,
     flat TEXT NOT NULL
@@ -70,6 +71,19 @@ CREATE TABLE IF NOT EXISTS postings(
     PRIMARY KEY(term,rid)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS posting_note ON postings(rid);
+CREATE TABLE IF NOT EXISTS retrievals(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    note INTEGER,
+    query_hash TEXT NOT NULL DEFAULT '',
+    query_chars INTEGER NOT NULL DEFAULT 0,
+    results INTEGER NOT NULL DEFAULT 0,
+    run_id TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS retrieval_time ON retrievals(id DESC);
+CREATE INDEX IF NOT EXISTS retrieval_run ON retrievals(run_id,id);
 """
 
 
@@ -165,9 +179,12 @@ def initialize(path, reset=False, password=None, pass_file=None):
             if version == 1:
                 upgraded = upgrade_v1(db, path)
             else:
-                # Add missing indexes and the observations table to existing v2
-                # stores in the same transaction, without rewriting any notes.
+                # Add missing indexes and additive v2 tables/columns without
+                # rewriting any notes or changing the database format version.
                 create_schema(db)
+                columns = {row[1] for row in db.execute("PRAGMA table_info(notes)")}
+                if "validation" not in columns:
+                    db.execute("ALTER TABLE notes ADD COLUMN validation TEXT NOT NULL DEFAULT ''")
                 if version == 0:
                     db.execute("PRAGMA application_id=%d" % APP_ID)
             if version != VERSION:

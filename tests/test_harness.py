@@ -23,7 +23,7 @@ class HarnessTests(HttpCase):
         item="items/%d"%one["id"]
         self.assertEqual(self.call(item,token=read)["body"],note()["body"])
         for token in (read,submit):
-            for path in ("users","keys","export","stats","changes"):
+            for path in ("users","keys","export","stats","changes","retrievals"):
                 self.call(path,token=token,expect=403)
             self.call(item,dict(note(),version=1),method="PUT",token=token,expect=403)
             self.call(item,dict(version=1),method="DELETE",token=token,expect=403)

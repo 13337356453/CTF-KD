@@ -89,6 +89,9 @@ def build(record, observations=()):
     fields = [(record["title"], 13), (" ".join(record["tags"]), 11),
               (record["category"], 8), (record["summary"], 7),
               (record["source"], 3), (record["evidence"], 5), (record["body"], 3.5)]
+    validation = record.get("validation") or {}
+    if validation.get("answer_contract"):
+        fields.append((validation["answer_contract"], 6))
     # Separate fields to avoid cross-field phrase matches.
     flat = [norm(text) for text, _ in fields]
     # Treat follow-up evidence as a single field for scoring. Repeated

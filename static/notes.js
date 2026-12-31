@@ -251,6 +251,9 @@ async function viewNote(id) {
     const showSummary=doc.summary!==doc.body.trim();
     const extraProof=doc.observations || [];
     const warnings=doc.warnings || [];
+    const validation=doc.validation || {};
+    const validationLabels={platform_accepted:"平台接受",local_reproduced:"本地复现",
+      authoritative_doc:"权威文档",external_writeup:"外部题解（未复现）",hypothesis:"假设（未验证）"};
     openModal(`${modalHead('<span class="doc-no">#'+doc.id+'</span> 知识详情',extra)}
       <article class="detail-scroll">
         <div class="detail-meta">${catIcon(doc.category)}<span>${esc(doc.category)}</span>·<span>${dt(doc.updated,true)}</span></div>
@@ -260,6 +263,9 @@ async function viewNote(id) {
         ${showSummary?'<div class="abstract">'+markMatches(doc.summary)+'</div>':""}
         <div class="prose">${renderBody(doc.body)}</div>
         <dl class="source-box">
+          ${validation.status?"<dt>验证级别</dt><dd>"+esc(validationLabels[validation.status]||validation.status)+"</dd>":""}
+          ${validation.answer_contract?"<dt>答案契约</dt><dd>"+markMatches(validation.answer_contract)+"</dd>":""}
+          ${validation.url?"<dt>验证来源</dt><dd>"+esc(validation.url)+"</dd>":""}
           ${doc.source?"<dt>来源</dt><dd>"+markMatches(doc.source)+"</dd>":""}
           ${doc.evidence?"<dt>验证记录</dt><dd>"+markMatches(doc.evidence)+"</dd>":""}
           <dt>入库账号</dt><dd>${esc(doc.author)}</dd>
@@ -290,6 +296,9 @@ async function viewNote(id) {
     };
     $("[data-copy-all]",modal).onclick=()=>copyText("# "+doc.title+"\n\n"+
       (showSummary?doc.summary+"\n\n":"")+doc.body+
+      (validation.status?"\n\n验证级别："+(validationLabels[validation.status]||validation.status):"")+
+      (validation.answer_contract?"\n答案契约："+validation.answer_contract:"")+
+      (validation.url?"\n验证来源："+validation.url:"")+
       (doc.source?"\n\n来源："+doc.source:"")+(doc.evidence?"\n验证："+doc.evidence:"")+
       extraProof.map(item=>"\n\n补充验证："+item.evidence+(item.source?"\n来源："+item.source:"")).join(""));
     $("[data-delete]",modal)?.addEventListener("click",e=>busy(e.currentTarget,async()=>{

@@ -251,7 +251,8 @@ class Handler(BaseHTTPRequestHandler):
                         db.execute("DELETE FROM sessions WHERE digest=?", (auth.digest(sid),))
                         result = {"ok": True}
                     else:
-                        result = route(db, actor, method, path, params, data, self.server.pass_file)
+                        result = route(db, actor, method, path, params, data, self.server.pass_file,
+                                       self.headers.get("X-KD-Run", ""))
                     if key in (("POST", "/api/logout"), ("POST", "/api/password")):
                         cookie = ""
         self.json_response(result, cookie=cookie)
@@ -295,15 +296,20 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = run
 
 
-def route(db, actor, method, path, params, data, pass_file=None):
+def route(db, actor, method, path, params, data, pass_file=None, run_id=""):
     key = method, path
     note = re.fullmatch(r"/api/items/([1-9][0-9]{0,14})", path)
     if key == ("GET", "/api/me"):
         return actor
     if key == ("GET", "/api/search"):
-        return store.listing(db, actor, params)
+        result = store.listing(db, actor, params)
+        store.audit_retrieval(db, actor, "search", params.get("q", ""), result["total"], run_id=run_id)
+        return result
     if note and method == "GET":
-        return store.detail(db, actor, int(note[1]), params)
+        result = store.detail(db, actor, int(note[1]), params)
+        action = "evidence" if params == {"part": "evidence"} else "show"
+        store.audit_retrieval(db, actor, action, results=1, nid=int(note[1]), run_id=run_id)
+        return result
     if key == ("POST", "/api/items"):
         if params and params != {"feedback": "1"}:
             raise Problem("不支持的提交参数。")
@@ -319,6 +325,8 @@ def route(db, actor, method, path, params, data, pass_file=None):
                                         data.get("version"))
     if key == ("DELETE", "/api/items"):
         return store.clear(db, actor, data)
+    if key == ("GET", "/api/retrievals"):
+        return store.retrieval_history(db, actor, params)
     if key == ("GET", "/api/changes"):
         return store.revision(db)
     if key == ("GET", "/api/stats"):
