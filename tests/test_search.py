@@ -55,6 +55,20 @@ class SearchTests(unittest.TestCase):
             with self.subTest(q=query):
                 self.top(query,expected)
 
+    def test_mixed_cjk_latin_literal_spacing(self):
+        wanted = store.write(self.db, self.bot, note(
+            title="UPX魔数被替换的识别与脱壳", tags=["UPX", "魔数替换"],
+            body="统计自定义四字节标记的出现位置，恢复标准标记后先验证壳完整性。"))
+        other = store.write(self.db, self.bot, note(
+            title="UPX 内嵌 PE 的固定输出静态重建", tags=["UPX", "PE"],
+            body="若 UPX 魔数被替换，先恢复被替换的字节再脱壳，然后分析固定输出。"))
+        for actor in (self.actor, dict(self.actor, admin=False, scope="read")):
+            for query in ("UPX魔数", "UPX 魔数", "UPX 魔数替换"):
+                with self.subTest(actor=actor["scope"], query=query):
+                    found = store.listing(self.db, actor, {"q": query})["items"]
+                    self.assertEqual(found[0]["id"], wanted["id"])
+                    self.assertNotEqual(found[0]["id"], other["id"])
+
     def test_symbols_literal_and_unusual_text(self):
         r = store.write(self.db, self.bot, note(title="C++ 范型容器与编译器诊断",
                   body="例如 std::vector<int> v; 检查 v.size() != 0 后再读元素。操作符 >>= 是右移赋值。"))

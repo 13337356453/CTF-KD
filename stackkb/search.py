@@ -11,6 +11,7 @@ CJK = re.compile("(" + HAN + "+)")
 WORD = re.compile(r"[^\W_]+(?:_[^\W_]+)*|[^\s\w]{1,8}", re.UNICODE)
 CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 SPACE = re.compile(r"\s+")
+MIXED_SPACE = re.compile(r"(?<=[A-Za-z0-9])\s+(?=" + HAN + r")|(?<=" + HAN + r")\s+(?=[A-Za-z0-9])")
 MAX_QUERY = 512
 MAX_TERMS = 48
 # Terms expanded at query time only. Exact input always has priority.
@@ -43,6 +44,10 @@ NOISE = {"怎么", "什么", "如何", "一个", "这个", "出现", "提示", "
 
 def norm(text):
     return SPACE.sub(" ", unicodedata.normalize("NFKC", text).casefold()).strip()
+
+
+def mixed_literal(text):
+    return MIXED_SPACE.sub("", text)
 
 
 def tokens(text, query=False):
@@ -222,15 +227,18 @@ def match(db, query, concise=False, subset=None):
     # for the entire collection on queries like "Python".
     top = sorted(scores, key=scores.get, reverse=True)[:180]
     marks = ",".join("?" for _ in top)
+    literal = mixed_literal(phrase)
     for rid, title, flat in db.execute(
             "SELECT id,title_key,flat FROM notes WHERE id IN (" + marks + ")", top):
-        if phrase in flat:
+        title_literal = mixed_literal(title)
+        flat_literal = mixed_literal(flat)
+        if literal in flat_literal:
             exact.add(rid)
-        if title == phrase:
+        if title_literal == literal:
             scores[rid] = scores[rid] * 4 + 120
-        elif phrase in title:
+        elif literal in title_literal:
             scores[rid] = scores[rid] * 2.5 + 45
-        elif phrase in flat:
+        elif literal in flat_literal:
             scores[rid] = scores[rid] * 1.55 + 25
     # Token clients spend context on every hit. When a query has many terms,
     # reject isolated weak overlaps. Keep the web UI broader for exploration.

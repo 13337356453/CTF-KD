@@ -97,8 +97,9 @@ class HarnessTests(HttpCase):
                 if scope == "read":
                     self.assertNotIn("知识卡分别撰写", prompt)
                     continue
-                for phrase in ("0–3 条", "独立技术问题", "没有可复用的新方法就跳过",
-                               "隐去题名和端点后仍须能执行", "已有相同方法不重复"):
+                for phrase in ("0–3 条", "可独立利用的漏洞必须分开", "没有可复用的新方法就跳过",
+                               "真实变量名或实际路由", "已有相同方法不重复", "权威文档支持",
+                               "未验证内容只能标为假设"):
                     self.assertIn(phrase, prompt)
                 example = json.loads(next(line for line in prompt.splitlines()
                                           if line.startswith('{"title":')))
