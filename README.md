@@ -42,4 +42,4 @@ python CTF-KD.pyz --data-dir recovered
 
 备份含账号和凭据摘要，不含 `pass.txt`，请保管好原密码。恢复不会覆盖已有数据库。只带走知识请用网页导出。
 
-[接入命令、权限与自测](API.md)
+[接入命令与权限](API.md)

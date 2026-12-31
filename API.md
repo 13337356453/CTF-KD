@@ -74,16 +74,6 @@ python kb.py add note.json
 
 新库首次启动不传 `--password` 才会随机生成。`pass.txt` 仅保存随机密码，不是配置输入，手工改文件不会改密。Linux 创建权限为 0600。程序只替换能与当前随机密码匹配的文件，遇到同名无关文件请先移走。网页改密或指定不同的自定密码后，原随机密码文件会移除。备份恢复及旧库升级沿用原来的密码，忘记时使用 `--reset-admin`。切勿将数据目录或密码文件作为其他静态站点的目录共享。
 
-## 从源码验证
-
-使用临时库，不访问正式数据。单文件包无需执行这些命令。
-
-```text
-python -B -S -m unittest discover -v
-python -B -S -m tests.roundtrip
-python -B -S -m tests.benchmark 3000
-python -B -S build.py
-python -B -S tests/check_build.py release/CTF-KD.pyz
-```
+## 构建与恢复
 
 构建仅打包白名单文件。`release/` 生成单文件程序、含两份说明的压缩包和 `SHA256SUMS.txt`。如需从备份在新目录恢复，Linux 源码目录可用 `sh ROLLBACK.sh team.sqlite3 recovered`。
