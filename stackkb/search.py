@@ -3,6 +3,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
+from heapq import nlargest
 
 from .db import Problem
 
@@ -11,7 +12,7 @@ CJK = re.compile("(" + HAN + "+)")
 WORD = re.compile(r"[^\W_]+(?:_[^\W_]+)*|[^\s\w]{1,8}", re.UNICODE)
 CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 SPACE = re.compile(r"\s+")
-MIXED_SPACE = re.compile(r"(?<=[A-Za-z0-9])\s+(?=" + HAN + r")|(?<=" + HAN + r")\s+(?=[A-Za-z0-9])")
+MIXED_GAP = re.compile(r"(?<=[a-z0-9]) ?(?=" + HAN + r")|(?<=" + HAN + r") ?(?=[a-z0-9])")
 MAX_QUERY = 512
 MAX_TERMS = 48
 # Terms expanded at query time only. Exact input always has priority.
@@ -46,8 +47,14 @@ def norm(text):
     return SPACE.sub(" ", unicodedata.normalize("NFKC", text).casefold()).strip()
 
 
-def mixed_literal(text):
-    return MIXED_SPACE.sub("", text)
+def _literal_pattern(phrase):
+    """Compile only the query. Normalized fields have single spaces, never newlines."""
+    parts = MIXED_GAP.split(phrase)
+    if len(parts) == 1:
+        return None, phrase
+    # Only a horizontal space is optional. A newline in flat separates fields.
+    # The longest fixed part is a necessary condition for the SQL fallback.
+    return re.compile(" ?".join(map(re.escape, parts))), max(parts, key=len)
 
 
 def tokens(text, query=False):
@@ -77,11 +84,18 @@ def tokens(text, query=False):
                         yield ":" + ch, .10
 
 
-def build(record):
+def build(record, observations=()):
     words = {}
     fields = [(record["title"], 13), (" ".join(record["tags"]), 11),
               (record["category"], 8), (record["summary"], 7),
               (record["source"], 3), (record["evidence"], 5), (record["body"], 3.5)]
+    # Separate fields to avoid cross-field phrase matches.
+    flat = [norm(text) for text, _ in fields]
+    # Treat follow-up evidence as a single field for scoring. Repeated
+    # observations must not multiply the weight of the original note.
+    if observations:
+        fields.append(("\n".join(item["evidence"] for item in observations), 5))
+        fields.append(("\n".join(item["source"] for item in observations), 3))
     for text, field_weight in fields:
         counts = Counter()
         base = {}
@@ -93,8 +107,9 @@ def build(record):
         for term, value in base.items():
             score = field_weight * (.5 + .5 * value) * (1 + .13 * math.log(min(8, counts[term])))
             words[term] = round(words.get(term, 0) + score, 2)
-    # Separate fields to avoid cross-field phrase matches.
-    return words, "\n".join(norm(field[0]) for field in fields)
+    for item in observations:
+        flat.extend((norm(item["evidence"]), norm(item["source"])))
+    return words, "\n".join(flat)
 
 
 def query_terms(text):
@@ -145,6 +160,51 @@ def query_terms(text):
     return terms, set(raw), concepts
 
 
+def _intent_weights(phrase, terms):
+    """For short 'context + how to + request' questions, require request evidence."""
+    match = re.search(r"\S\s*(?:怎么|如何|怎样)\s*(" + HAN + r"{4,16})[?!。]*$", phrase)
+    if not match:
+        return {}
+    request = match[1].rstrip("呢啊呀吗")
+    words, direct, _ = query_terms(request)
+    if len(direct) < 3 or not direct.issubset(terms):
+        return {}
+    # Two overlapping bigrams, a specific final object, or a known synonym.
+    # This keeps context-only hits and isolated verbs out of the small preview.
+    return {word: 2 if word == request[-2:] or word not in direct else 1
+            for word in words if word not in NOISE and word not in DIAGNOSTIC}
+
+
+def _rerank(db, phrase, pattern, scope, bound, scores, exact):
+    # Use the compact title index independently of the bounded body shortlist.
+    # Verify spacing after lookup: "a b" and "ab" share a key, not a title.
+    titles = set()
+    sql = "SELECT e.id,e.title_key FROM notes e WHERE replace(e.title_key,' ','')=? AND " + scope
+    for rid, title in db.execute(sql, (phrase.replace(" ", ""),) + bound):
+        if title == phrase or (pattern and pattern.fullmatch(title)):
+            titles.add(rid)
+
+    top = nlargest(180, (rid for rid in scores if rid not in titles), key=scores.get)
+    if top:
+        marks = ",".join("?" for _ in top)
+        for rid, title, flat in db.execute(
+                "SELECT id,title_key,flat FROM notes WHERE id IN (" + marks + ")", top):
+            if phrase in title or (pattern and pattern.search(title)):
+                scores[rid] = scores[rid] * 2.5 + 45
+            elif phrase in flat or (pattern and pattern.search(flat)):
+                scores[rid] = scores[rid] * 1.55 + 25
+            else:
+                continue
+            exact.add(rid)
+    if titles:
+        # Even heavily tagged partial matches should not outrank a full title.
+        best = max(scores.values(), default=0)
+        for rid in titles:
+            base = scores.get(rid, 0)
+            scores[rid] = max(base * 4 + 120, best + base + 1)
+        exact.update(titles)
+
+
 def match(db, query, concise=False, subset=None):
     """Return {note id: relevance}. All SQL parameters stay bound, even code."""
     if not isinstance(query, str) or len(query) > MAX_QUERY:
@@ -182,6 +242,7 @@ def match(db, query, concise=False, subset=None):
         # drop the user's own words or remove an alias-only match path.
         if concise and n >= 100 and any(0 < df.get(w, 0) * 10 < n for w in primary):
             terms = {w: v for w, v in terms.items() if w in original or df.get(w, 0) * 2 < n}
+        focus = _intent_weights(phrase, terms) if concise and "\n" not in query else {}
         args = []
         meaningful = any(value >= .4 for value in terms.values())
         for i, (word, value) in enumerate(terms.items(), 1):
@@ -199,47 +260,38 @@ def match(db, query, concise=False, subset=None):
             # Each active synonym family counts once, not once per translated
             # bigram. Unrelated original terms receive distinct negative IDs.
             concept = concepts.get(word, -i if direct else None)
-            args.extend([word, round(value * idf, 4), int(direct), int(useful), anchor, concept, int(specific)])
-        values = ",".join("(?,?,?,?,?,?,?)" for _ in terms)
+            args.extend([word, round(value * idf, 4), int(direct), int(useful), anchor,
+                         concept, int(specific), focus.get(word, 0)])
+        values = ",".join("(?,?,?,?,?,?,?,?)" for _ in terms)
         coverage = "count(DISTINCT q.concept)" if concepts else "0"
         # For a subset, restrict the postings directly by its note IDs.
         post_scope = "1" if subset is None else "p.rid IN (" + subset[0] + ")"
-        sql = """WITH q(term,w,is_main,useful,anchor,concept,specific) AS (VALUES %s)
+        sql = """WITH q(term,w,is_main,useful,anchor,concept,specific,focus) AS (VALUES %s)
                  SELECT p.rid,sum(p.weight*q.w),sum(q.is_main),max(q.anchor*p.weight)*max(q.specific),%s
                  FROM q CROSS JOIN postings p ON p.term=q.term
                  WHERE %s GROUP BY p.rid HAVING max(q.useful)>0""" % (values, coverage, post_scope)
+        if focus:
+            sql += " AND sum(q.focus)>=2"
         for rid, score, hits, anchor, families in db.execute(sql, tuple(args) + bound):
             scores[rid] = score
             covered[rid] = max(hits, families)
             anchors[rid] = anchor
     # A literal not present as a whole term (partial identifier, punctuation, etc.)
     # still works. Avoid a corpus scan for common queries that hit the index.
+    pattern, fragment = _literal_pattern(phrase)
     if not scores or not any(word in df and terms.get(word, 0) >= .4 for word in original):
-        for r in db.execute("SELECT e.id FROM notes e WHERE " + scope + " AND instr(e.flat,?)>0",
-                            bound + (phrase,)):
+        columns = "e.id,e.flat" if pattern else "e.id"
+        sql = "SELECT " + columns + " FROM notes e WHERE " + scope + " AND instr(e.flat,?)>0"
+        for r in db.execute(sql, bound + (fragment,)):
+            if pattern and not pattern.search(r[1]):
+                continue
             scores[r[0]] = scores.get(r[0], 0) + 20
             exact.add(r[0])
-    if not scores:
-        return scores
     for rid in scores:
         scores[rid] *= 1 + min(8, covered[rid]) * .25
-    # Re-rank only the leading candidates by literal match; avoid reading the body
-    # for the entire collection on queries like "Python".
-    top = sorted(scores, key=scores.get, reverse=True)[:180]
-    marks = ",".join("?" for _ in top)
-    literal = mixed_literal(phrase)
-    for rid, title, flat in db.execute(
-            "SELECT id,title_key,flat FROM notes WHERE id IN (" + marks + ")", top):
-        title_literal = mixed_literal(title)
-        flat_literal = mixed_literal(flat)
-        if literal in flat_literal:
-            exact.add(rid)
-        if title_literal == literal:
-            scores[rid] = scores[rid] * 4 + 120
-        elif literal in title_literal:
-            scores[rid] = scores[rid] * 2.5 + 45
-        elif literal in flat_literal:
-            scores[rid] = scores[rid] * 1.55 + 25
+    _rerank(db, phrase, pattern, scope, bound, scores, exact)
+    if not scores:
+        return scores
     # Token clients spend context on every hit. When a query has many terms,
     # reject isolated weak overlaps. Keep the web UI broader for exploration.
     if concise and len(primary) >= 4:

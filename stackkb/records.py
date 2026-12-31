@@ -1,8 +1,10 @@
 """Knowledge file format, defaults and stable content identifiers."""
 import hashlib
+import json
 import re
 import unicodedata
 
+from .bridge import TEMPLATE
 from .db import Problem
 from .search import norm
 
@@ -16,6 +18,67 @@ SECRET = re.compile(
     r"(?<![a-z0-9_-])(?:kd_[a-z0-9_-]{43}|pair_[a-z0-9_-]{32}|sk-[a-z0-9_-]{20,})(?![a-z0-9_-])|"
     r"(?<![a-z0-9])Bearer\s+[A-Za-z0-9._~-]{24,}|"
     r"(?<![a-z0-9])(?:flag|[a-z0-9_]{0,20}ctf)\{[^\s{}]{8,}\}", re.I)
+
+_SECTIONS = ("适用信号", "最小验证", "判定与分支", "易错点", "边界")
+_HEADING = re.compile("【(" + "|".join(_SECTIONS) + ")】")
+_PLACEHOLDERS = {"todo", "fixme", "tbd", "待补充", "待补", "待填写", "待完善", "占位", "占位符"}
+_NO_EVIDENCE = _PLACEHOLDERS | {
+    "", "-", "--", "—", "n/a", "none", "null", "无", "暂无", "未提供", "未验证", "待验证",
+    "未实测", "未测试", "暂无记录", "无验证记录", "未提供验证记录",
+}
+
+
+def _marker(text):
+    return norm(text).strip(" .。,:;!?、…")
+
+
+def _sections(body):
+    parts = _HEADING.split(body)
+    return zip(parts[1::2], parts[2::2])
+
+
+_EXAMPLE = {name: _marker(text) for name, text in _sections(json.loads(TEMPLATE)["body"])}
+
+
+def _filled(name, text):
+    value = _marker(text)
+    return bool(value) and value not in _PLACEHOLDERS and value != _EXAMPLE.get(name)
+
+
+def has_evidence(text):
+    """Check for a non-placeholder entry, not the truth of its contents."""
+    return bool(text) and any(_marker(line) not in _NO_EVIDENCE for line in text.splitlines())
+
+
+def check_submission(record):
+    """Reject obvious unfinished submissions only. Imports keep their original text."""
+    body = record["body"]
+    if all(_marker(line) in _PLACEHOLDERS for line in body.splitlines() if line.strip()):
+        raise Problem("正文只有占位文字，请填写实际内容后再提交。", 422)
+    if _HEADING.match(body.lstrip()) and not any(_filled(k, v) for k, v in _sections(body)):
+        raise Problem("正文只有技术卡模板，请填写实际内容后再提交。", 422)
+
+
+def quality_warnings(record):
+    """Describe missing structure and evidence without blocking ordinary notes."""
+    warnings = []
+    seen, filled = set(), set()
+    for name, text in _sections(record["body"]):
+        seen.add(name)
+        if _filled(name, text):
+            filled.add(name)
+    if not seen:
+        warnings.append("普通笔记，未按五段技术卡整理。")
+    else:
+        missing = [name for name in _SECTIONS if name not in seen]
+        empty = [name for name in _SECTIONS if name in seen and name not in filled]
+        if missing:
+            warnings.append("缺少段落：" + "、".join(missing) + "。")
+        if empty:
+            warnings.append("段落未填写：" + "、".join(empty) + "。")
+    if not has_evidence(record["evidence"]):
+        warnings.append("未提供有效的验证记录，使用前请复核。")
+    return warnings
 
 
 def clean(text, field):

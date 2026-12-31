@@ -274,6 +274,7 @@ dialog.drawer {
 .abstract { margin:22px 0 25px; border-left:3px solid #419b7c; padding:13px 17px; background:#f1f8f4; color:#30594d; line-height:1.9; border-radius:0 9px 9px 0 }
 .prose { font-size:15px; line-height:1.95; color:#2b403a }
 .prose h3 { font-size:17px; color:var(--ink); margin:24px 0 10px }
+.prose .section-label { font-size:14px; color:var(--accent-dark); margin:18px 0 3px }
 .prose p { margin:0 0 15px; white-space:pre-wrap }
 .prose p code { background:#eff4f1; color:#12614c; font-size:.93em; padding:2px 5px; border-radius:5px }
 .snippet { border-radius:11px; background:#182d2b; overflow:hidden; margin:15px 0 20px; color:#e1f2e8; font-size:13px }
@@ -284,6 +285,14 @@ dialog.drawer {
 .source-box { display:grid; grid-template-columns:72px 1fr; gap:9px 12px; margin-top:28px; padding-top:22px; border-top:1px solid var(--line); font-size:13px }
 .source-box dt { color:var(--muted) }
 .source-box dd { color:#435851; white-space:pre-wrap }
+.quality-note { display:flex; align-items:flex-start; gap:7px; margin:16px 0; font-size:13px; color:#785119; line-height:1.7 }
+.quality-note .ico { margin-top:3px; flex-shrink:0 }
+.observations { margin-top:24px; border-top:1px solid var(--line); padding-top:20px }
+.observations h3 { margin:0; font-size:15px }
+.observation { margin-top:14px; border-left:2px solid #95cdb8; padding-left:14px }
+.observation-head { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.observation-head .link { font-size:12px; flex-shrink:0 }
+.observation p { margin:4px 0; white-space:pre-wrap; line-height:1.8 }
 .form-grid { display:grid; gap:18px; grid-template-columns:minmax(0,1fr) }
 .field-row { display:grid; grid-template-columns:1fr 1fr; gap:18px; min-width:0 }
 .key-list { display:grid; gap:15px }

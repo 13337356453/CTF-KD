@@ -53,6 +53,16 @@ CREATE TABLE IF NOT EXISTS notes(
 );
 CREATE INDEX IF NOT EXISTS note_time ON notes(updated DESC, id DESC);
 CREATE INDEX IF NOT EXISTS note_category ON notes(category);
+CREATE INDEX IF NOT EXISTS note_title_compact ON notes(replace(title_key,' ',''));
+CREATE TABLE IF NOT EXISTS observations(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    note INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    author INTEGER NOT NULL REFERENCES users(id),
+    created INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    evidence TEXT NOT NULL,
+    UNIQUE(note, evidence)
+);
 CREATE TABLE IF NOT EXISTS postings(
     term TEXT NOT NULL,
     rid INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
@@ -154,9 +164,12 @@ def initialize(path, reset=False, password=None, pass_file=None):
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 1:
                 upgraded = upgrade_v1(db, path)
-            elif version == 0:
+            else:
+                # Add missing indexes and the observations table to existing v2
+                # stores in the same transaction, without rewriting any notes.
                 create_schema(db)
-                db.execute("PRAGMA application_id=%d" % APP_ID)
+                if version == 0:
+                    db.execute("PRAGMA application_id=%d" % APP_ID)
             if version != VERSION:
                 db.execute("PRAGMA user_version=%d" % VERSION)
             result = make_admin(db, reset, password, pass_file)

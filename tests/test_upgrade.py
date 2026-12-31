@@ -22,6 +22,7 @@ class UpgradeTests(unittest.TestCase):
             actor, self.sid = auth.login(db, dict(name="admin", password=password))
             self.token = auth.new_key(db, actor, dict(scope="submit", label="test", mode="token"))["token"]
             db.executescript("""
+                DROP TABLE observations;
                 DROP TABLE postings;
                 DROP TABLE notes;
                 CREATE TABLE notes(id INTEGER PRIMARY KEY AUTOINCREMENT,owner,created,version);

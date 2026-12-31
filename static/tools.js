@@ -205,12 +205,13 @@ async function* readRecords(file) {
 async function mergeFile(file,progress) {
   const counts={live:0,duplicate:0,invalid:0},errors=[];
   const encoder=new TextEncoder();
-  let items=[],lines=[],bytes=0,done=0;
+  let items=[],lines=[],bytes=0,done=0,added=0;
   async function send() {
     if(!items.length) return;
     if(!progress.isConnected) throw Error("已停止导入。");
     progress.textContent="已处理 "+done+" 条，正在合并下一批…";
     const part=await api("import",{items});
+    added+=part.observations_added || 0;
     for(const key in counts) counts[key]+=part.counts[key];
     for(const err of part.errors) {
       if(errors.length<50) errors.push({line:lines[err.line-1],message:err.message});
@@ -227,18 +228,19 @@ async function mergeFile(file,progress) {
     }
     await send();
     if(!done) throw Error("文件中没有知识。");
-    return {counts,errors,done};
+    return {counts,errors,done,added};
   } catch(e) {
     throw Error((done?"已处理 "+done+" 条。":"")+e.message+" 可重新选择同一文件继续，重复项会自动跳过。");
   }
 }
 
 function importReport(node,result) {
-  const {counts,errors,done}=result;
+  const {counts,errors,done,added}=result;
   const rows=errors.map(e=>`<tr><td>${e.line}</td><td class="wide">${esc(e.message)}</td></tr>`);
   node.innerHTML=`<div class="panel-head">${subs("circle","导入完成")}<span class="muted">共 ${done} 条</span></div>
-    <div class="counts"><div><strong>${counts.live}</strong>已入库</div><div><strong>${counts.duplicate}</strong>跳过重复</div>
+    <div class="counts"><div><strong>${counts.live}</strong>已入库</div><div><strong>${counts.duplicate}</strong>正文重复</div>
       <div><strong>${counts.invalid}</strong>格式错误</div></div>
+    ${added?`<p class="hint">已保存 ${added} 条补充验证记录。</p>`:""}
     ${rows.length?table(["文件序号","跳过原因"],rows,""):""}
     <div class="report-bottom"><span class="hint">${counts.invalid>50?"仅显示前 50 条错误。":"原有知识未被覆盖。"}</span>
       <button class="btn" id="go-home">查看知识库</button></div>`;
@@ -289,7 +291,7 @@ function transferPage() {
         <label class="dropzone" id="dropzone">
           <input type="file" id="file" accept=".jsonl,.ndjson,.json">
           ${icon("upload",25)}<strong id="file-name">选择文件，或拖放到这里</strong>
-          <span>JSONL / JSON · 合并并跳过重复项</span>
+          <span>JSONL / JSON · 跳过重复正文，合并补充记录</span>
         </label>
         <button type="button" class="btn" id="merge" disabled>${icon("upload",17)}合并导入</button>
         <p class="hint" id="progress" aria-live="polite"></p><p class="form-error" id="import-error" hidden></p>

@@ -305,12 +305,18 @@ def route(db, actor, method, path, params, data, pass_file=None):
     if note and method == "GET":
         return store.detail(db, actor, int(note[1]), params)
     if key == ("POST", "/api/items"):
-        return store.write(db, actor, data)
+        if params and params != {"feedback": "1"}:
+            raise Problem("不支持的提交参数。")
+        return store.write(db, actor, data, feedback=bool(params))
     # Explicit allow-list above: even an admin's token is not a browser session.
     if actor["scope"] != "web":
         raise Problem(auth.DENIED, 403)
     if note and method == "DELETE":
         return store.delete(db, actor, int(note[1]), data.get("version"))
+    observation = re.fullmatch(r"/api/items/([1-9][0-9]{0,14})/observations/([1-9][0-9]{0,14})", path)
+    if observation and method == "DELETE":
+        return store.remove_observation(db, actor, int(observation[1]), int(observation[2]),
+                                        data.get("version"))
     if key == ("DELETE", "/api/items"):
         return store.clear(db, actor, data)
     if key == ("GET", "/api/changes"):

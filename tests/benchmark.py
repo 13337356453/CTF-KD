@@ -1,18 +1,52 @@
 """Repeatable offline stress sample, with synthetic distinct notes and an integrity check.
 
     python -m tests.benchmark 3000
+    python -m tests.benchmark 3000 --long
 """
+from argparse import ArgumentParser
 from contextlib import closing
 from hashlib import sha256
+from math import ceil
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter
-import sys
 
 from stackkb import auth, store
-from stackkb.db import connect, initialize, transaction
+from stackkb.db import connect, create_schema, initialize, transaction
 from .common import EXAMPLES
+
+
+def measure(db, reader, query, expected=None, repeats=40):
+    times = []
+    for _ in range(repeats):
+        start = perf_counter()
+        hits = store.listing(db, reader, {"q": query})["items"]
+        times.append((perf_counter() - start) * 1000)
+        if expected is not None and (hits[0]["id"] if hits else 0) != expected:
+            raise AssertionError("bad first match for " + query)
+    p95 = sorted(times)[ceil(repeats * .95) - 1]
+    print("query=%s median=%.2fms p95=%.2fms max=%.2fms" %
+          (query, median(times), p95, max(times)), flush=True)
+
+
+def long_cards():
+    """Isolate body scan costs with common terms and an in-memory database."""
+    text = ("【适用信号】Python 读入 CSV 中文文档，检查表头首个字节。\n"
+            "【最小验证】对照多行结果，记录版本号与列名差别。\n")
+    writer = dict(id=1, scope="submit", admin=False)
+    for size in (500, 4000, 16000):
+        with closing(connect(":memory:")) as db:
+            create_schema(db)
+            db.execute("INSERT INTO users(name,password,admin,created) VALUES('admin','x',1,0)")
+            with transaction(db):
+                for i in range(200):
+                    body = ("%04d " % i + text * (size // len(text) + 1))[:size]
+                    store.write(db, writer, dict(title="Python 表格勘误 - %04d" % i,
+                                                 body=body, tags=["Python", "CSV"]))
+            print("notes=200 chars=%d in-memory" % size)
+            for q in ("Python", "CSV 中文", "CSV中文"):
+                measure(db, dict(writer, scope="read"), q)
 
 
 def run(size):
@@ -49,18 +83,17 @@ def run(size):
             checks = {"文件名乱码":size+3, "struct.unpack_from":size+2, "UnicodeDecodeError":size+1,
                       "Expecting value: line 1 column 1":size+5, "Python":None, "没有这个关键词":0}
             for q, expected in checks.items():
-                times = []
-                for _ in range(12):
-                    t = perf_counter()
-                    hits = store.listing(db, actor, {"q":q})["items"]
-                    times.append((perf_counter() - t) * 1000)
-                    if expected is not None and (hits[0]["id"] if hits else 0) != expected:
-                        raise AssertionError("bad first match for " + q)
-                print("query=%s median=%.1fms max=%.1fms" % (q, median(times), max(times)), flush=True)
+                measure(db, actor, q, expected)
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise AssertionError("integrity check failed")
             print("integrity_check=ok")
 
 
 if __name__ == "__main__":
-    run(int(sys.argv[1]) if len(sys.argv) > 1 else 3000)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("size", nargs="?", type=int, default=3000)
+    parser.add_argument("--long", action="store_true", help="also measure long, mixed-script notes")
+    args = parser.parse_args()
+    run(args.size)
+    if args.long:
+        long_cards()

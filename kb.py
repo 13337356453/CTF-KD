@@ -162,7 +162,23 @@ def show_results(result):
         print("无匹配。换用 1–3 个关键词或原始报错。")
         return
     for item in result["items"]:
-        print("#{id} [{category}] {title} — {summary}".format(**item))
+        ids = result.get("similar", {}).get(str(item["id"]), [])
+        more = "（相近 " + "、".join("#%d" % nid for nid in ids[:3]) + "）" if ids else ""
+        print("#{id} [{category}] {title} — {summary}".format(**item) + more)
+
+
+def show_proof(record):
+    if record.get("source"):
+        print("来源：" + record["source"])
+    if record.get("evidence"):
+        print("验证：" + record["evidence"])
+
+
+def show_feedback(result):
+    for warning in result.get("warnings", []):
+        print("提示：" + warning)
+    if result.get("similar"):
+        print("相近知识：" + "、".join("#%d" % nid for nid in result["similar"]))
 
 
 def main(argv=None):
@@ -177,6 +193,8 @@ def main(argv=None):
     show = cmds.add_parser("show", help="按 ID 分段查看")
     show.add_argument("id", type=int)
     show.add_argument("offset", type=int, nargs="?", default=0)
+    evidence = cmds.add_parser("evidence", help="只读来源、验证记录和补充记录")
+    evidence.add_argument("id", type=int)
     add = cmds.add_parser("add", help="提交一条 JSON 总结")
     add.add_argument("file", help="UTF-8 文件名，- 表示标准输入")
     args = parser.parse_args(argv)
@@ -195,17 +213,31 @@ def main(argv=None):
         path = "/api/items/%d?offset=%d" % (args.id, args.offset)
         result = request(url, path, token)
         print("#{id} {title}\n{body}".format(**result))
-        if result.get("source"):
-            print("来源：" + result["source"])
-        if result.get("evidence"):
-            print("验证：" + result["evidence"])
+        show_proof(result)
+        show_feedback(result)
+        if result.get("observation_count"):
+            print("另有 %d 条补充记录，查看请用 evidence %d" % (result["observation_count"], args.id))
         if result["next"] is not None:
             print("下一段：show %d %d" % (args.id, result["next"]))
+    elif args.action == "evidence":
+        result = request(url, "/api/items/%d?part=evidence" % args.id, token)
+        if "observations" not in result:
+            raise ClientError("服务端不支持单独查看验证记录，请使用 show。")
+        print("#{id} {title}".format(**result))
+        show_proof(result)
+        if not result["evidence"] and not result["observations"]:
+            print("暂无验证记录。")
+        for number, item in enumerate(result["observations"], 1):
+            print("补充记录 %d" % number)
+            show_proof(item)
     elif args.action == "add":
         data = summary_input(read_input(args.file))
-        result = request(url, "/api/items", token, data)
+        result = request(url, "/api/items?feedback=1", token, data)
         status = {"duplicate": "重复，已跳过", "live": "已入库"}
+        if result.get("observations_added"):
+            status["duplicate"] = "重复，已追加验证记录"
         print(status[result["status"]] + " #%d" % result["id"])
+        show_feedback(result)
 
 
 if __name__ == "__main__":

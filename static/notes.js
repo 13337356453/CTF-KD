@@ -19,7 +19,9 @@ function markMatches(text) {
   if (!S.q) return esc(text);
   const words = S.q.split(/\s+/).filter(Boolean).slice(0,12).sort((a,b)=>b.length-a.length);
   if (!words.length) return esc(text);
-  const re = new RegExp("("+words.map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")).join("|")+")","ig");
+  const patterns = words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")
+    .replace(/[a-zA-Z0-9](?=\p{Script=Han})|\p{Script=Han}(?=[a-zA-Z0-9])/gu, "$& ?"));
+  const re = new RegExp("("+patterns.join("|")+")","igu");
   return text.split(re).map((part,i)=> i%2 ? "<mark>"+esc(part)+"</mark>" : esc(part)).join("");
 }
 function tagsHtml(tags) {
@@ -224,6 +226,13 @@ function renderBody(text) {
       flush();
       if(block!==null) flushCode();else{block=[];language=line.trim().slice(3,45).trim();}
     } else if (block!==null) block.push(line);
+    else if (/^【(适用信号|最小验证|判定与分支|易错点|边界)】/.test(line)) {
+      flush();
+      const end=line.indexOf("】");
+      output.push('<h3 class="section-label">'+esc(line.slice(1,end))+"</h3>");
+      const body=line.slice(end+1).replace(/^\s*[：:]?\s*/,"");
+      if(body) plain.push(body);
+    }
     else if (/^#{1,5}\s/.test(line)) {flush();output.push("<h3>"+inline(line.replace(/^#+\s*/,""))+"</h3>");}
     else if (!line.trim()) flush();
     else plain.push(line.replace(/^[-*] /,"• "));
@@ -240,27 +249,49 @@ async function viewNote(id) {
     const extra=iconBtn("copy","复制全文","data-copy-all")+
       (doc.deletable?iconBtn("trash","删除知识","data-delete","danger-text"):"");
     const showSummary=doc.summary!==doc.body.trim();
+    const extraProof=doc.observations || [];
+    const warnings=doc.warnings || [];
     openModal(`${modalHead('<span class="doc-no">#'+doc.id+'</span> 知识详情',extra)}
       <article class="detail-scroll">
         <div class="detail-meta">${catIcon(doc.category)}<span>${esc(doc.category)}</span>·<span>${dt(doc.updated,true)}</span></div>
-        <h2 class="doc-title">${esc(doc.title)}</h2>
+        <h2 class="doc-title">${markMatches(doc.title)}</h2>
         <div class="metadata">${tagsHtml(doc.tags)}</div>
-        ${showSummary?'<div class="abstract">'+esc(doc.summary)+'</div>':""}
+        ${warnings.length?'<div class="quality-note">'+icon("info",16)+'<span>'+warnings.map(esc).join(" ")+'</span></div>':""}
+        ${showSummary?'<div class="abstract">'+markMatches(doc.summary)+'</div>':""}
         <div class="prose">${renderBody(doc.body)}</div>
         <dl class="source-box">
-          ${doc.source?"<dt>来源</dt><dd>"+esc(doc.source)+"</dd>":""}
-          ${doc.evidence?"<dt>验证记录</dt><dd>"+esc(doc.evidence)+"</dd>":""}
+          ${doc.source?"<dt>来源</dt><dd>"+markMatches(doc.source)+"</dd>":""}
+          ${doc.evidence?"<dt>验证记录</dt><dd>"+markMatches(doc.evidence)+"</dd>":""}
           <dt>入库账号</dt><dd>${esc(doc.author)}</dd>
         </dl>
+        ${extraProof.length?`<section class="observations">
+          <h3>补充验证 <span class="count">${extraProof.length}</span></h3>
+          ${extraProof.map(item=>`<div class="observation">
+            <div class="observation-head"><small>${esc(item.author)} · ${dt(item.created,true)}</small>
+              ${item.deletable?`<button class="link danger-text" data-remove-observation="${item.id}">移除</button>`:""}
+            </div>
+            <p>${markMatches(item.evidence)}</p>
+            ${item.source?"<small>来源 "+markMatches(item.source)+"</small>":""}
+          </div>`).join("")}
+        </section>`:""}
       </article>`,"drawer");
     $(".detail-scroll",modal).onclick=e=>{
       const b=e.target.closest("button");if(!b) return;
       if(b.dataset.tag) {closeModal();go("library",{tag:b.dataset.tag});}
       if("copyCode" in b.dataset) copyText($("pre code",b.closest(".snippet")).textContent);
+      if(b.dataset.removeObservation) busy(b,async()=>{
+        if(!await ask("移除这条补充记录？","原始知识和其他验证记录会保留。","移除",true)) return;
+        await api("items/"+id+"/observations/"+b.dataset.removeObservation,{version:doc.version},"DELETE");
+        if(gen!==S.generation || ticket!==opening || !modal.open) return;
+        closeModal();
+        await Promise.all([refreshList(),viewNote(id)]);
+        notify("补充记录已移除");
+      });
     };
     $("[data-copy-all]",modal).onclick=()=>copyText("# "+doc.title+"\n\n"+
       (showSummary?doc.summary+"\n\n":"")+doc.body+
-      (doc.source?"\n\n来源："+doc.source:"")+(doc.evidence?"\n验证："+doc.evidence:""));
+      (doc.source?"\n\n来源："+doc.source:"")+(doc.evidence?"\n验证："+doc.evidence:"")+
+      extraProof.map(item=>"\n\n补充验证："+item.evidence+(item.source?"\n来源："+item.source:"")).join(""));
     $("[data-delete]",modal)?.addEventListener("click",e=>busy(e.currentTarget,async()=>{
       if(!await ask("删除这条知识？","#"+id+" "+doc.title+" 将从团队知识库移除，删除后无法撤销。","删除",true)) return;
       await api("items/"+id,{version:doc.version},"DELETE");

@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 
-from stackkb import records, store
+from stackkb import records, search, store
 from stackkb.db import SCHEMA, Problem
 from .common import EXAMPLES, note
 
@@ -68,6 +68,73 @@ class SearchTests(unittest.TestCase):
                     found = store.listing(self.db, actor, {"q": query})["items"]
                     self.assertEqual(found[0]["id"], wanted["id"])
                     self.assertNotEqual(found[0]["id"], other["id"])
+
+    def test_mixed_literal_never_joins_fields(self):
+        def add(tags, body):
+            return store.write(self.db, self.bot, note(
+                title="导出 ZYX", tags=tags, body=body))["id"]
+
+        boundary = add(["记录", "其他"], "第一份样本内容")
+        control = add(["其他", "记录"], "第二份样本内容")
+        actual = add(["其他", "记录"], "第三份样本包含 ZYX 记录")
+        for query in ("ZYX记录", "ZYX 记录"):
+            scores = search.match(self.db, query)
+            # Swapping tags preserves term weights. Only a contiguous phrase
+            # inside one field should be eligible for the literal bonus.
+            self.assertEqual(scores[boundary], scores[control])
+            self.assertGreater(scores[actual], scores[boundary])
+            # Simulate a phrase beyond the per-note term index budget.
+            with patch.object(search, "query_terms", return_value=({}, set(), {})):
+                self.assertEqual(set(search.match(self.db, query)), {actual})
+
+    def test_exact_title_outside_shortlist_and_with_filters(self):
+        wanted = store.write(self.db, self.bot, note(
+            title="ZDY 样本", tags=["本地"], body="仅有标题和检索词一致。"))["id"]
+        for i in range(1, 182):
+            store.write(self.db, self.bot, note(
+                title="ZDY 样本 %d" % i, tags=["ZDY", "样本", "本地"],
+                body="依次核对第 %d 份文件。" % i))
+            if i >= 179:
+                for query in ("ZDY样本", "ＺＤＹ 样本"):
+                    with self.subTest(partials=i, q=query):
+                        self.top(query, wanted)
+                        reader = dict(self.actor, scope="read", admin=False)
+                        items = store.listing(self.db, reader, {"q": query})["items"]
+                        self.assertEqual(items[0]["id"], wanted)
+
+        # Exact-title lookup must respect the same subset as the term index.
+        outside = store.write(self.db, self.bot, note(
+            title="ZDY样本", category="环境", tags=["ZDY", "样本"],
+            body="其他方向的同名文件。"))["id"]
+        for params in ({"category": "Misc"}, {"tag": "本地"}):
+            result = store.listing(self.db, self.actor, dict(q="ZDY样本", **params))
+            self.assertEqual(result["items"][0]["id"], wanted)
+            self.assertEqual(result["total"], 182)
+        subset = ("SELECT id FROM notes WHERE category=?", ("Misc",))
+        self.assertNotIn(outside, search.match(self.db, "ZDY样本", subset=subset))
+
+    def test_short_question_targets_the_request_not_just_the_context(self):
+        reader = dict(self.actor, scope="read", admin=False)
+        store.write(self.db, self.bot, note(title="导入报表的顺序", body="先按年月排序。"))
+        store.write(self.db, self.bot, note(title="报表打印", body="打印前检查纸张方向。"))
+        params = {"q": "导入报表后如何打印水印？"}
+        self.assertFalse(store.listing(self.db, reader, params)["items"])
+        self.assertTrue(store.listing(self.db, self.actor, params)["items"])
+        found = store.write(self.db, self.bot, note(title="水印", body="选择打印水印选项。"))
+        self.assertEqual(store.listing(self.db, reader, params)["items"][0]["id"], found["id"])
+        self.assertTrue(store.listing(self.db, reader, {"q": "压缩包如何解决乱码"})["items"])
+
+    def test_compact_title_key_is_only_a_prefilter(self):
+        # Regex punctuation is literal, and only mixed-script gaps are optional.
+        wanted = store.write(self.db, self.bot, note(
+            title="file name[2]字段 1", body="核对第二项。"))["id"]
+        store.write(self.db, self.bot, note(
+            title="filename[2]字段1", body="注意内部空格。"))
+        store.write(self.db, self.bot, note(
+            title="file name2字段1", body="保留方括号。"))
+        self.top("file name[2]字段1", wanted)
+        with patch.object(search, "query_terms", return_value=({}, set(), {})):
+            self.assertEqual(set(search.match(self.db, "file name[2]字段1")), {wanted})
 
     def test_symbols_literal_and_unusual_text(self):
         r = store.write(self.db, self.bot, note(title="C++ 范型容器与编译器诊断",

@@ -1,4 +1,4 @@
-# 栈笺 · CTF-KD 2.0 接入说明
+# 栈笺 · CTF-KD 2.1 接入说明
 
 ## Harness 最短用法
 
@@ -11,6 +11,7 @@ python kb.py search "文件名乱码"
 python kb.py search --file err.txt
 python kb.py show 17
 python kb.py show 17 1400
+python kb.py evidence 17
 python kb.py add note.json
 ```
 
@@ -29,10 +30,14 @@ python kb.py add note.json
 | `POST /api/pair` | `{"ticket":"一次性配对码"}` 换取 token、scope 和 expires |
 | `GET /api/me` | 当前身份；scope 为 read、submit 或 web |
 | `GET /api/search?q=...` | 关键词需 URL 编码。返回 total、items、limit、offset。Harness 默认 3 条，最多 5 条，每条仅 id、title、summary、category、tags |
-| `GET /api/items/17?offset=0` | 正文每段不超过 1,400 个 Unicode 字符，next 为下一偏移或 null；首段附来源和验证记录。网页返回完整详情 |
-| `POST /api/items` | **仅 submit Token**。返回 `{"status":"live","id":17}` 或 `{"status":"duplicate","id":17}` |
+| `GET /api/items/17?offset=0` | 正文每段不超过 1,400 个 Unicode 字符，next 为下一偏移或 null。首段附完整来源、原始验证记录、补充条数 observation_count 和质量提示 warnings。网页返回完整详情 |
+| `GET /api/items/17?part=evidence` | 单独读取 id、title、source、evidence 和补充记录数组 observations。不可同时传 offset。Token 客户端不显示账号信息 |
+| `POST /api/items` | **仅 submit Token**。返回 `{"status":"live","id":17}` 或 `{"status":"duplicate","id":17}`。追加验证时另有 `observations_added` |
+| `POST /api/items?feedback=1` | 与上述操作相同，额外返回 warnings 和新卡的 similar 编号列表。客户端 add 默认使用 |
 
 搜索支持 `category`、`tag`、`limit`、`offset`。网页另支持 `mine=1`、`sort=recent` 和不传关键词浏览全部。精确编号 `#17` 需编码成 `%2317`。同标题不同正文允许共存。搜索排序只反映关键词相关性。
+
+按相关度检索时，完整标题优先。Token 搜索会对前 24 个候选中正文长度为 24–2,048 字符的短卡做近似比较。以字符三元组计算相似度，同时检查数值、否定词和常见代码行。折叠后按代表卡分页，total 也按折叠后计数。若本页有被折叠的卡，响应顶层的 `similar` 会给出对应关系，如 `{"17":[21,23]}`。网页和按编号查询仍能看到原卡。
 
 ### 入库格式
 
@@ -56,14 +61,17 @@ python kb.py add note.json
 | tags | 可选，最多 10 个，每个最多 32 字符。可传数组或分隔文本 |
 | source / evidence | 可选，题名或出处、实际观察结果，分别最多 200 / 600 字符 |
 
-服务器只做数据格式、精确重复和常见凭据泄漏检查，不判断题解正确性。请先移除真实 Flag、私钥及令牌。相同正文忽略换行格式和行尾空白；不足 24 字符的短记录还会比对标题，避免不同问题的简短答案被合并。大小写、缩进、符号保留。
+提交前请移除真实 Flag、私钥及令牌。服务端检查格式、常见凭据和明显占位正文。空模板或仅有 TODO 等占位文字返回 422。普通笔记和部分缺段的卡仍可入库。质量提示仅检查结构与记录是否填写，无法验证事实。新卡会与最多 23 条去空格后同名的旧卡比较，最多提示 3 个相近编号，不会自动删除或合并近似正文。
+
+精确去重忽略换行格式和行尾空白。不足 24 字符的短记录还会比对标题。相同正文再次提交新的有效 `evidence` 时，返回 `duplicate`、原编号及 `observations_added: 1`，将本次来源和验证文字作为补充记录保存。相同验证文字重复提交无额外效果。原卡正文、标题、归属及原始证据保持不变。每张卡最多 16 条补充记录，超限返回 422。追加或移除会重建该卡的检索索引并更新 version 与库 revision。
 
 ### 网页与搬运
 
 - `POST /api/login`：`{"name":"admin","password":"…"}`；`POST /api/logout`：`{}`；`POST /api/password`：`{"old":"…","password":"…"}`。会话有效期 12 小时。
 - `GET /api/stats`：方向、标签、条数和 revision。`GET /api/changes`：轻量查询条数与 revision，供前台检测 AI 新写入的知识。
-- `GET /api/export?format=jsonl`：整库按编号顺序逐行导出七个知识字段；`format=json` 为数组。导入后由目标库分配编号和归属。不是账号或数据库备份。
-- `POST /api/import`：网页将文件拆成 `{"items":[...]}`，每批最多 1,000 条、12 MiB。JSONL 分块读取，旧 JSON 数组最多 128 MiB。返回 counts 中的 live / duplicate / invalid 和该批前 50 个错误。已提交批次保留，中断后可重新选择原文件。
+- `GET /api/export?format=jsonl` 按编号逐行导出七个知识字段。有补充验证的卡另含 `observations` 数组，每项仅含 source 和 evidence。导入目标库后归属导入账号，原作者信息和时间只随数据库备份保留。`format=json` 返回数组。
+- `POST /api/import` 每批接收 `{"items":[...]}`，上限 1,000 条、12 MiB。保留旧版笔记，重复正文只合并未保存过的验证记录。返回 counts 中的 live / duplicate / invalid、已保存的补充条数 observations_added 和该批前 50 个错误。中断后可重新选择原文件。
+- `DELETE /api/items/17/observations/3` 仅限网页的补充者、原卡所属账号和管理员。提交详情中的当前 `{"version":2}`，版本过旧返回 409。移除后原卡和其他记录仍保留。
 - `DELETE /api/items/17`：提交详情里的 `{"version":1}`，限管理员或所属账号。`DELETE /api/items` 仅管理员可用，必须带当前 revision 和与总数一致的确认文字。建议从网页操作。
 - `GET /api/keys`、`POST /api/keys`、`DELETE /api/keys/编号`：查看、生成和撤销凭据。生成参数为 scope（read 或 submit）、url、label、days（1–365，默认 30）、tool（python、python3、py -3、curl、curl.exe 或 api）。配对话术和明文 Token 只在生成时返回。
 - `GET /api/users`、`POST /api/users` 和 `POST /api/users/编号`：仅管理员可查看、创建、停用、启用或重置队员账号。
@@ -81,9 +89,12 @@ python kb.py add note.json
 ```text
 python -B -S -m unittest discover -v
 python -B -S -m tests.roundtrip
-python -B -S -m tests.benchmark 3000
+python -B -S -m tests.evaluate_search
+python -B -S -m tests.benchmark 3000 --long
 python -B -S build.py
 python -B -S tests/check_build.py release/CTF-KD.pyz
 ```
+
+评测使用合成小样本，对首条命中、前三条召回和无答案查询做回归检查。`--long` 额外测量不同正文长度下的查询中位数、P95 和最大耗时，计时不含网络。
 
 构建仅打包白名单文件。`release/` 生成单文件程序、含两份说明的压缩包和 `SHA256SUMS.txt`。如需从备份在新目录恢复，Linux 源码目录可用 `sh ROLLBACK.sh team.sqlite3 recovered`。
