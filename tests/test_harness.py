@@ -88,6 +88,23 @@ class HarnessTests(HttpCase):
             db.execute("UPDATE keys SET claim_until=0")
         self.call("pair",dict(ticket=ticket),expect=401)
 
+    def test_generated_prompts_require_staged_search_and_atomic_cards(self):
+        for scope in ("read", "submit"):
+            with self.subTest(scope=scope):
+                prompt = self.key(scope, "python")["prompt"]
+                for phrase in ("认证机制", "权限边界", "解析器", "关键报错", "大量变体测试前也先搜索"):
+                    self.assertIn(phrase, prompt)
+                if scope == "read":
+                    self.assertNotIn("知识卡分别撰写", prompt)
+                    continue
+                for phrase in ("0–3 条", "独立技术问题", "没有可复用的新方法就跳过",
+                               "隐去题名和端点后仍须能执行", "已有相同方法不重复"):
+                    self.assertIn(phrase, prompt)
+                example = json.loads(next(line for line in prompt.splitlines()
+                                          if line.startswith('{"title":')))
+                for section in ("【适用信号】", "【最小验证】", "【判定与分支】", "【易错点】", "【边界】"):
+                    self.assertIn(section, example["body"])
+
     def test_both_generated_prompts_run_as_written(self):
         self.call("import",dict(items=EXAMPLES))
         for scope,tool in [("read","python"),("submit","python3")]:

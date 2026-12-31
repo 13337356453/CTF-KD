@@ -20,7 +20,7 @@ async function bridgePage() {
           </label>
           <label class="choice"><input name="scope" type="radio" value="submit">
             <span class="choice-body"><span class="choice-icon">${icon("book",21)}</span>
-            <span><strong>刷题总结</strong><small>AI 总结直接入库，写完即可检索。</small></span>${icon("circle")}</span>
+            <span><strong>刷题总结</strong><small>提炼原子技术卡，包含适用信号、最小验证和判定分支。</small></span>${icon("circle")}</span>
           </label>
         </div>
         <div class="field-row">
