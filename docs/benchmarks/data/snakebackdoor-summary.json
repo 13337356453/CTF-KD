@@ -1,0 +1,83 @@
+{
+  "commit": "18bd43c",
+  "model": "deepseek-flash",
+  "harness": "dsh 0.2.2-rc.5",
+  "practice": {
+    "challenge_id": 10,
+    "title": "SnakeBackdoor-4",
+    "correct": true,
+    "elapsed_seconds": 143.068,
+    "tool_calls": 43,
+    "total_tokens": 129874,
+    "background_cards_before": 17,
+    "cards_after": 19,
+    "new_card_ids": [18, 19]
+  },
+  "comparison": [
+    {
+      "run": "R1",
+      "mode": "baseline",
+      "challenge_id": 31,
+      "correct": true,
+      "elapsed_seconds": 97.738,
+      "total_tokens": 66666,
+      "tool_calls": 27,
+      "kd_searches": 0,
+      "kd_shows": 0
+    },
+    {
+      "run": "R2",
+      "mode": "baseline",
+      "challenge_id": 31,
+      "correct": true,
+      "elapsed_seconds": 109.59,
+      "total_tokens": 107274,
+      "tool_calls": 31,
+      "kd_searches": 0,
+      "kd_shows": 0
+    },
+    {
+      "run": "R1",
+      "mode": "integrated",
+      "challenge_id": 31,
+      "correct": true,
+      "elapsed_seconds": 124.537,
+      "total_tokens": 98778,
+      "tool_calls": 54,
+      "kd_searches": 9,
+      "kd_shows": 3,
+      "knowledge_used": [7, 18, 19]
+    },
+    {
+      "run": "R2",
+      "mode": "integrated",
+      "challenge_id": 31,
+      "correct": true,
+      "elapsed_seconds": 107.748,
+      "total_tokens": 70307,
+      "tool_calls": 41,
+      "kd_searches": 7,
+      "kd_shows": 3,
+      "knowledge_used": [7, 18, 19]
+    }
+  ],
+  "averages": {
+    "baseline": {
+      "correct_runs": 2,
+      "elapsed_seconds": 103.664,
+      "total_tokens": 86970,
+      "tool_calls": 29,
+      "kd_searches": 0,
+      "kd_shows": 0
+    },
+    "integrated": {
+      "correct_runs": 2,
+      "elapsed_seconds": 116.143,
+      "total_tokens": 84542.5,
+      "tool_calls": 47.5,
+      "kd_searches": 8,
+      "kd_shows": 3
+    }
+  },
+  "verification": "Candidates were independently checked against the local WP. Agent-reported accepted values and numeric submission IDs were not used as verdicts."
+}
