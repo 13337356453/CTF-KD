@@ -9,7 +9,6 @@ exports/
 *.db-*
 *.sqlite*
 *.json
-!tests/fixtures.json
 *.jsonl
 *.ndjson
 *.log
@@ -32,6 +31,10 @@ kd_????????.py
 *.pfx
 *.p12
 *.crt
+
+# Local verification artifacts are kept off GitHub
+tests/
+docs/benchmarks/
 
 # Generated distributions and local development files
 release/
